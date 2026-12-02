@@ -46,6 +46,9 @@ const ConfigSchema = z.object({
     .object({
       exec_timeout_sec: z.number().int().positive().default(120),
       default_deadline_sec: z.number().int().positive().default(1800),
+      // Omitted means inprocess. Zod only checks a non-empty string so a
+      // backend registered later does not need a schema enum. There is no "auto".
+      backend: z.string().min(1).optional(),
     })
     .prefault({}),
   supervisor: z
@@ -111,6 +114,11 @@ export function loadConfig(configPath?: string): AppConfig {
   }
   if (process.env.OPENSUPERAGENT_DATA_ROOT) {
     parsed.instance.data_root = process.env.OPENSUPERAGENT_DATA_ROOT;
+  }
+  // Empty is unset: it must not wipe a backend written in the file.
+  const executionBackend = process.env.OPENSUPERAGENT_EXECUTION_BACKEND;
+  if (executionBackend && executionBackend.length > 0) {
+    parsed.execution.backend = executionBackend;
   }
 
   // Relative data_root resolves against the config file's directory so a

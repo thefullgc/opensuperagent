@@ -296,7 +296,7 @@ export class BusyError extends Error {
   }
 }
 
-function scrubEnv(): NodeJS.ProcessEnv {
+export function scrubEnv(): NodeJS.ProcessEnv {
   const keep = [
     "PATH",
     "HOME",

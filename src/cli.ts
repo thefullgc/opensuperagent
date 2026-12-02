@@ -3,6 +3,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadConfig, discoverConfigPath, defaultConfigDir } from "./config.js";
+import { BackendSelectionError } from "./execution/backend/index.js";
 import { DataPaths } from "./paths.js";
 import { Store } from "./storage/index.js";
 import { importSeed, importDefinitionFile, importSkillDir } from "./catalog/index.js";
@@ -158,6 +159,10 @@ async function cmdSkill(args: string[]): Promise<void> {
 }
 
 main().catch((err) => {
+  if (err instanceof BackendSelectionError) {
+    console.error(err.message);
+    process.exit(1);
+  }
   console.error(err);
   process.exit(1);
 });

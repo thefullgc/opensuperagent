@@ -7,11 +7,15 @@ import { Ingress } from "./ingress/index.js";
 import { DeliveryService } from "./delivery/index.js";
 import { ConsoleChannelIngress } from "./channels/index.js";
 import { WorkspaceManager, CommandRunner } from "./execution/index.js";
-import { SessionManager, type FacadeFactory } from "./session/index.js";
 import {
-  createPizzaFacadeFactory,
-  ensurePizzaRuntime,
-} from "./session/pizza-agent.js";
+  createBackendRegistry,
+  executionBackendId,
+  InProcessBackend,
+  logBackendReport,
+  type ExecutionBackend,
+} from "./execution/backend/index.js";
+import { SessionManager, type FacadeFactory } from "./session/index.js";
+import { ensurePizzaRuntime } from "./session/pizza-agent.js";
 import { buildRouterSystemPrompt } from "./router/prompts.js";
 import { RouterTools, RouterLoop } from "./router/index.js";
 import { WorkerControls, WorkerLoop } from "./worker/index.js";
@@ -64,6 +68,7 @@ export class App {
   readonly adapters: Adapters;
   readonly githubPolling: GithubPolling;
   readonly feishuConnection: FeishuConnection;
+  private readonly backend: ExecutionBackend;
   private readonly hasTestFacade: boolean;
   get engineMode(): "pizza" {
     return "pizza";
@@ -80,6 +85,13 @@ export class App {
     readonly config: AppConfig,
     opts?: { testFacadeFactory?: FacadeFactory; legacyLlm?: LlmConfig | null },
   ) {
+    // The constructor cannot await preflight. Unregistered ids fail here,
+    // before SessionManager, so a test facade cannot stand in for selection.
+    // preflight and the startup report run at the beginning of start().
+    this.backend = createBackendRegistry().create(
+      executionBackendId(config),
+      config,
+    );
     this.paths = new DataPaths(config.instance.data_root);
     this.lock = new InstanceLock(this.paths.instanceLock);
     this.store = Store.open(this.paths.stateDb);
@@ -142,21 +154,23 @@ export class App {
       workerControls: this.workerControls,
       events: this.events,
     };
-    const pizzaFactory = createPizzaFacadeFactory({
-      ...deps,
-      paths: this.paths,
-      resolveModel: (owner, profile) => this.settings.resolve(owner, profile),
-      routerSystemPrompt: () =>
-        buildRouterSystemPrompt(
-          config,
-          this.store.catalog.listActiveDefinitions(),
-        ),
-      redact: (message) => this.settings.redact(message),
-    });
+    if (this.backend instanceof InProcessBackend) {
+      this.backend.bindFacadeDeps({
+        ...deps,
+        paths: this.paths,
+        resolveModel: (owner, profile) => this.settings.resolve(owner, profile),
+        routerSystemPrompt: () =>
+          buildRouterSystemPrompt(
+            config,
+            this.store.catalog.listActiveDefinitions(),
+          ),
+        redact: (message) => this.settings.redact(message),
+      });
+    }
     this.sessions = new SessionManager(
       this.store,
       this.paths,
-      opts?.testFacadeFactory ?? pizzaFactory,
+      opts?.testFacadeFactory ?? this.backend.facadeFactory(),
     );
     this.routerLoop = new RouterLoop(
       this.store,
@@ -205,6 +219,8 @@ export class App {
   }
 
   async start(): Promise<void> {
+    const report = await this.backend.preflight({ required: true });
+    logBackendReport(report);
     if (!this.hasTestFacade) await ensurePizzaRuntime();
     ensureDataDirs(this.paths.root);
     this.lock.acquire();
@@ -261,6 +277,7 @@ export class App {
     this.supervisor.stop();
     await this.sessions.closeAll();
     await Promise.allSettled([...this.pendingPumps]);
+    await this.backend.close();
     this.lock.release();
     this.store.close();
   }
