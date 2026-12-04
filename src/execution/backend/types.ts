@@ -16,12 +16,25 @@ export interface ShellExecRequest {
   timeoutMs?: number;
   signal?: AbortSignal;
   onData(chunk: Buffer): void;
+  /**
+   * spawn 成功后、返回的 Promise 挂起之前同步调用。
+   * CommandRunner 用它在 startBackground 返回前写下 operations.pgid，
+   * 并在 stop 时向该进程组发信号。cli 不使用。
+   */
+  onSpawn?(pid: number): void;
   /** source 为 operation 时，调用方已经插入 operations 行。 */
   operationId?: string;
 }
 
 export interface ShellExecResult {
   exitCode: number | null;
+  /**
+   * operation 路径上子进程 close 的信号。cli 由 Pizza 把超时和取消抛成错误，不填。
+   * 缺省时调用方按未知信号处理。
+   */
+  signal?: NodeJS.Signals | null;
+  /** operation 路径上因 timeoutMs 杀掉进程时为 true，CommandRunner 据此把状态写成 failed。 */
+  timedOut?: boolean;
 }
 
 export interface ShellExecutor {

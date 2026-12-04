@@ -19,6 +19,7 @@ import { submitResultCommand } from "../worker/commands.js";
 import { validateWorkerTools } from "../worker/definition.js";
 import { validateToolArguments } from "../llm/tool-validation.js";
 import { workerCliGuard } from "./native-worker-tools.js";
+import type { ShellExecutor } from "../execution/backend/types.js";
 
 type Pizza = typeof import("@tomsun28/pizza");
 let sdk: Promise<Pizza> | undefined;
@@ -140,6 +141,8 @@ export function createPizzaFacadeFactory(deps: {
   resolveModel: (owner: "router" | "worker", profile?: string) => LlmConfig;
   routerSystemPrompt?: () => string;
   redact?: (message: string) => string;
+  /** Host spawn for allowShell. Omitted from the session when shell is disabled. */
+  shell: ShellExecutor;
 }): FacadeFactory {
   return async ({ session, cwd, systemPrompt, model: modelName }) => {
     const pizza = await loadPizza();
@@ -294,6 +297,26 @@ export function createPizzaFacadeFactory(deps: {
       // the in-memory constructor value was never written there, so the
       // default comes back. Overrides are reapplied after that reload.
       settingsManager: pizzaSessionSettings(pizza),
+      // Only the shell fallback enters operations.exec. Underscore commands,
+      // including _submit_result, stay inside Pizza and do not see this hook.
+      // options.env is dropped: the executor chooses the environment.
+      shell: allowShell
+        ? {
+            operations: {
+              exec(command, workspace, options) {
+                return deps.shell.exec({
+                  taskId: owner,
+                  source: "cli",
+                  command,
+                  cwd: workspace,
+                  timeoutMs: options.timeout,
+                  signal: options.signal,
+                  onData: options.onData,
+                });
+              },
+            },
+          }
+        : undefined,
       resourceLoaderOptions: {
         systemPrompt: systemPrompt ?? "",
         noExtensions: true,

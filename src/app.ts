@@ -126,7 +126,12 @@ export class App {
     this.delivery.register(this.adapters.webhook);
     this.console = new ConsoleChannelIngress(this.ingress);
     this.workspaces = new WorkspaceManager(this.paths);
-    this.runner = new CommandRunner(this.store, this.paths, config);
+    this.runner = new CommandRunner(
+      this.store,
+      this.paths,
+      config,
+      this.backend.shell(),
+    );
 
     this.routerTools = new RouterTools(
       this.store,

@@ -1,7 +1,7 @@
 import { it } from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -13,7 +13,10 @@ import {
   SandboxStartError,
   createBackendRegistry,
   selectExecutionBackend,
+  type ShellExecRequest,
 } from "../src/execution/backend/index.js";
+import { eventually } from "./helpers/harness.js";
+import { pizzaHarness, submitResultCall } from "./helpers/pizza.js";
 
 const cli = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
 const nodeArgs = ["--import", import.meta.resolve("tsx"), cli];
@@ -341,6 +344,200 @@ it("keeps host env on cli and scrubEnv on operation", { timeout: 20_000 }, async
     else process.env.OSA_PROBE = previousProbe;
     if (previousNode === undefined) delete process.env.NODE_OSA_PROBE;
     else process.env.NODE_OSA_PROBE = previousNode;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+const wiredProbe =
+  "printf '%s|%s|%s|%s' \"${OSA_PROBE-<unset>}\" \"${NODE_OSA_PROBE-<unset>}\" \"${PATH+set}\" \"$0\"";
+
+function recordShell(app: App): ShellExecRequest[] {
+  const backend = (app as unknown as { backend: InProcessBackend }).backend;
+  assert.ok(backend instanceof InProcessBackend);
+  const shell = backend.shell();
+  const calls: ShellExecRequest[] = [];
+  const exec = shell.exec.bind(shell);
+  shell.exec = (request) => {
+    calls.push({ ...request });
+    return exec(request);
+  };
+  return calls;
+}
+
+it("routes cli and CommandRunner through the selected shell without mixing them", { timeout: 60_000 }, async () => {
+  const previousProbe = process.env.OSA_PROBE;
+  const previousNode = process.env.NODE_OSA_PROBE;
+  process.env.OSA_PROBE = "1";
+  process.env.NODE_OSA_PROBE = "kept";
+  let round = 0;
+  const h = await pizzaHarness(() => ++round === 1 ? {
+    calls: [
+      { name: "cli", args: { command: wiredProbe } },
+      { name: "cli", args: { command: "printf ZERO", timeout: 0 } },
+      { name: "cli", args: { command: "printf FAST", timeout: 1500 } },
+      { name: "cli", args: { command: "_write kept.txt --content kept", timeout: 50 } },
+    ],
+  } : {
+    calls: [submitResultCall({
+      outcome: "completed",
+      notice: "Wired",
+      summary: "Shell paths stayed distinct",
+    })],
+  });
+  const calls = recordShell(h.app);
+  try {
+    const id = h.task();
+    await h.app.workerLoop.tick(id);
+    const prompt = JSON.stringify(h.requests);
+    assert.match(prompt, /stopped after 10 minutes/);
+    assert.match(prompt, /pass 0 to disable/);
+    assert.match(prompt, /0 to disable/);
+
+    const cliCalls = calls.filter((call) => call.source === "cli");
+    assert.deepEqual(cliCalls.map((call) => call.command), [
+      wiredProbe,
+      "printf ZERO",
+      "printf FAST",
+    ]);
+    assert.equal(h.config.execution.exec_timeout_sec, 120);
+    assert.equal(cliCalls[0]!.timeoutMs, 600_000);
+    assert.notEqual(cliCalls[0]!.timeoutMs, h.config.execution.exec_timeout_sec * 1000);
+    assert.equal(cliCalls[1]!.timeoutMs, 0);
+    assert.equal(cliCalls[2]!.timeoutMs, 1_500);
+    assert.equal(cliCalls.every((call) => call.operationId === undefined), true);
+    assert.equal(cliCalls.every((call) => call.taskId === id), true);
+    const returned = JSON.stringify(
+      h.app.events.list(id).filter((event) => event.kind === "tool_result"),
+    );
+    assert.match(returned, /1\|kept\|set\|\/bin\/bash/);
+    assert.match(returned, /ZERO/);
+    assert.match(returned, /FAST/);
+    assert.equal(readFileSync(join(h.app.paths.workspace(id), "kept.txt"), "utf8"), "kept");
+    assert.equal(
+      h.app.store.db.prepare("SELECT COUNT(*) n FROM operations").get()!.n,
+      0,
+    );
+
+    const cwd = h.app.store.tasks.get(id)!.workspacePath;
+    const sync = await h.app.runner.execSync({
+      taskId: id,
+      cwd,
+      cmd: wiredProbe,
+      timeoutSec: 30,
+    });
+    const operation = calls.at(-1)!;
+    assert.equal(operation.source, "operation");
+    assert.equal(operation.command, wiredProbe);
+    assert.equal(operation.timeoutMs, 30_000);
+    assert.equal(operation.taskId, id);
+    assert.equal(operation.operationId, sync.operation.id);
+    assert.match(sync.log, /<unset>\|kept\|set\|\/bin\/sh/);
+    assert.equal(sync.operation.status, "succeeded");
+    assert.equal(calls.filter((call) => call.source === "cli").length, 3);
+
+    const defaulted = await h.app.runner.execSync({
+      taskId: id,
+      cwd,
+      cmd: "printf default",
+    });
+    assert.equal(calls.at(-1)!.source, "operation");
+    assert.equal(
+      calls.at(-1)!.timeoutMs,
+      h.config.execution.exec_timeout_sec * 1000,
+    );
+    assert.equal(defaulted.operation.status, "succeeded");
+    assert.match(defaulted.log, /default/);
+
+    const limited = await h.app.runner.execSync({
+      taskId: id,
+      cwd,
+      cmd: "sleep 30",
+      timeoutSec: 1,
+    });
+    assert.equal(calls.at(-1)!.timeoutMs, 1_000);
+    assert.equal(limited.result.timedOut, true);
+    assert.equal(limited.result.exitCode, null);
+    assert.equal(limited.operation.status, "failed");
+
+    const background = h.app.runner.startBackground({
+      taskId: id,
+      cwd,
+      cmd: "printf background",
+    });
+    assert.equal(calls.at(-1)!.source, "operation");
+    assert.equal(calls.at(-1)!.timeoutMs, undefined);
+    assert.equal(calls.at(-1)!.operationId, background.id);
+    assert.ok(background.pgid && background.pgid > 0);
+    await eventually(() => existsSync(join(h.app.paths.operationDir(background.id), "result.json")));
+    assert.deepEqual(h.app.runner.poll(), [background.id]);
+    assert.equal(h.app.store.operations.get(background.id)!.status, "succeeded");
+  } finally {
+    if (previousProbe === undefined) delete process.env.OSA_PROBE;
+    else process.env.OSA_PROBE = previousProbe;
+    if (previousNode === undefined) delete process.env.NODE_OSA_PROBE;
+    else process.env.NODE_OSA_PROBE = previousNode;
+    await h.close();
+  }
+});
+
+it("serves the default inprocess backend", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "osa-backend-serve-"));
+  const file = join(dir, "config.json");
+  writeFileSync(
+    file,
+    JSON.stringify({
+      instance: { data_root: join(dir, "data") },
+      console: { listen: "127.0.0.1:0" },
+      sources: [],
+    }),
+  );
+  const env = { ...process.env };
+  delete env.OPENSUPERAGENT_EXECUTION_BACKEND;
+  const child = spawn(process.execPath, [...nodeArgs, "serve", "--config", file], { env });
+  let output = "";
+  let errors = "";
+  const closed = new Promise<void>((resolve) => {
+    child.once("close", () => resolve());
+  });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        reject(new Error(`serve did not listen\n${output}\n${errors}`));
+      }, 20_000);
+      child.stdout.on("data", (chunk: Buffer) => {
+        output += chunk.toString("utf8");
+        if (output.includes("[api] listening")) {
+          clearTimeout(timer);
+          resolve();
+        }
+      });
+      child.stderr.on("data", (chunk: Buffer) => {
+        errors += chunk.toString("utf8");
+      });
+      child.once("error", (error) => {
+        clearTimeout(timer);
+        reject(error);
+      });
+      child.once("close", (code) => {
+        clearTimeout(timer);
+        reject(new Error(`serve exited ${code}\n${output}\n${errors}`));
+      });
+    });
+    const line = output.split("\n").find((entry) => entry.startsWith("[backend] "));
+    assert.ok(line, output);
+    const report = JSON.parse(line.slice("[backend] ".length)) as Record<string, unknown>;
+    assert.equal(report.id, "inprocess");
+    assert.equal(report.available, true);
+    assert.equal(report.version, "n/a");
+    assert.equal(report.cgroup, "off");
+    assert.deepEqual(report.reasons, []);
+    assert.doesNotMatch(`${output}\n${errors}`, /SANDBOX_START/);
+    assert.doesNotMatch(output, /bwrap/);
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
+    const timer = setTimeout(() => child.kill("SIGKILL"), 2_000);
+    await closed;
+    clearTimeout(timer);
     rmSync(dir, { recursive: true, force: true });
   }
 });

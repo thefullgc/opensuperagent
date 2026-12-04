@@ -1,12 +1,9 @@
-import { spawn, type ChildProcess } from "node:child_process";
 import {
   mkdirSync,
   writeFileSync,
   readFileSync,
   renameSync,
   existsSync,
-  openSync,
-  closeSync,
   appendFileSync,
 } from "node:fs";
 import { join } from "node:path";
@@ -15,6 +12,7 @@ import type { DataPaths } from "../paths.js";
 import type { AppConfig } from "../config.js";
 import type { Operation } from "../types.js";
 import { nowIso } from "../ids.js";
+import type { ShellExecutor } from "./backend/types.js";
 
 export interface CommandResult {
   exitCode: number | null;
@@ -24,15 +22,18 @@ export interface CommandResult {
 
 /**
  * Command executor.
- * Writes the Operation row first, then starts the process; result.json finalizes status.
+ * Writes the Operation row first, then asks the selected ShellExecutor to run
+ * it (`source: "operation"`). result.json finalizes status. This path does not
+ * share Pizza's cli shell, environment, or timeout default.
  */
 export class CommandRunner {
-  private readonly children = new Map<string, ChildProcess>();
+  private readonly pids = new Map<string, number>();
 
   constructor(
     private readonly store: Store,
     private readonly paths: DataPaths,
     private readonly config: AppConfig,
+    private readonly shell: ShellExecutor,
   ) {}
 
   assertIdle(taskId: string): Operation | null {
@@ -119,20 +120,20 @@ export class CommandRunner {
   }
 
   stop(operationId: string): void {
-    const child = this.children.get(operationId);
-    if (child?.pid) {
+    const pid = this.pids.get(operationId);
+    if (pid) {
       try {
-        process.kill(-child.pid, "SIGTERM");
+        process.kill(-pid, "SIGTERM");
       } catch {
         try {
-          child.kill("SIGTERM");
+          process.kill(pid, "SIGTERM");
         } catch {
           /* ignore */
         }
       }
       setTimeout(() => {
         try {
-          if (child.pid) process.kill(-child.pid, "SIGKILL");
+          process.kill(-pid, "SIGKILL");
         } catch {
           /* ignore */
         }
@@ -185,36 +186,7 @@ export class CommandRunner {
   }
 
   private spawnDetached(op: Operation, cwd: string): void {
-    const dir = this.paths.operationDir(op.id);
-    const logPath = join(dir, "output.log");
-    const resultPath = join(dir, "result.json");
-    const logFd = openSync(logPath, "a");
-
-    const child = spawn("/bin/sh", ["-c", op.cmd], {
-      cwd,
-      detached: true,
-      stdio: ["ignore", logFd, logFd],
-      env: scrubEnv(),
-    });
-    closeSync(logFd);
-
-    if (child.pid) {
-      this.store.db
-        .prepare("UPDATE operations SET pgid = ?, updated_at = ? WHERE id = ?")
-        .run(child.pid, nowIso(), op.id);
-    }
-
-    this.children.set(op.id, child);
-    child.once("error", (error) => appendFileSync(logPath, `${error}\n`));
-
-    child.once("close", (code, signal) => {
-      this.children.delete(op.id);
-      atomicWriteResult(resultPath, {
-        exitCode: code,
-        signal,
-        finishedAt: nowIso(),
-      });
-    });
+    void this.launch(op, cwd, { recordPgid: true });
   }
 
   private runForeground(
@@ -222,46 +194,80 @@ export class CommandRunner {
     cwd: string,
     timeoutSec: number,
   ): Promise<CommandResult> {
-    return new Promise((resolve) => {
-      const dir = this.paths.operationDir(op.id);
-      const logPath = join(dir, "output.log");
-      const resultPath = join(dir, "result.json");
-      const logFd = openSync(logPath, "a");
+    return this.launch(op, cwd, { timeoutSec });
+  }
 
-      const child = spawn("/bin/sh", ["-c", op.cmd], {
+  /**
+   * Foreground passes the already-capped timeoutSec through as milliseconds.
+   * Background leaves timeoutMs unset; poll() stops it when the deadline passes.
+   */
+  private launch(
+    op: Operation,
+    cwd: string,
+    options: { recordPgid?: boolean; timeoutSec?: number },
+  ): Promise<CommandResult> {
+    const dir = this.paths.operationDir(op.id);
+    const logPath = join(dir, "output.log");
+    const resultPath = join(dir, "result.json");
+    appendFileSync(logPath, "");
+    const timeoutMs =
+      options.timeoutSec === undefined ? undefined : options.timeoutSec * 1000;
+
+    return this.shell
+      .exec({
+        taskId: op.taskId,
+        source: "operation",
+        command: op.cmd,
         cwd,
-        stdio: ["ignore", logFd, logFd],
-        env: scrubEnv(),
-      });
-      closeSync(logFd);
-      this.children.set(op.id, child);
-      child.once("error", (error) => appendFileSync(logPath, `${error}\n`));
-
-      let timedOut = false;
-      const timer = setTimeout(() => {
-        timedOut = true;
-        try {
-          child.kill("SIGKILL");
-        } catch {
-          /* ignore */
-        }
-      }, timeoutSec * 1000);
-
-      child.once("close", (code, signal) => {
-        clearTimeout(timer);
-        this.children.delete(op.id);
-        const result: CommandResult = {
-          exitCode: code,
-          signal,
-          timedOut,
+        timeoutMs,
+        operationId: op.id,
+        onData(chunk) {
+          appendFileSync(logPath, chunk);
+        },
+        onSpawn: (pid) => {
+          this.pids.set(op.id, pid);
+          if (!options.recordPgid) return;
+          this.store.db
+            .prepare(
+              "UPDATE operations SET pgid = ?, updated_at = ? WHERE id = ?",
+            )
+            .run(pid, nowIso(), op.id);
+        },
+      })
+      .then((result) => {
+        const commandResult: CommandResult = {
+          exitCode: result.exitCode,
+          signal: result.signal ?? null,
+          timedOut: result.timedOut === true,
         };
         atomicWriteResult(resultPath, {
-          ...result,
+          exitCode: commandResult.exitCode,
+          signal: commandResult.signal,
+          ...(options.timeoutSec !== undefined
+            ? { timedOut: commandResult.timedOut }
+            : {}),
           finishedAt: nowIso(),
         });
-        resolve(result);
+        return commandResult;
+      })
+      .catch((error: unknown) => {
+        appendFileSync(logPath, `${error}\n`);
+        const commandResult: CommandResult = {
+          exitCode: 1,
+          signal: null,
+          timedOut: false,
+        };
+        atomicWriteResult(resultPath, {
+          exitCode: commandResult.exitCode,
+          signal: commandResult.signal,
+          ...(options.timeoutSec !== undefined ? { timedOut: false } : {}),
+          finishedAt: nowIso(),
+        });
+        return commandResult;
+      })
+      .finally(() => {
+        this.pids.delete(op.id);
       });
-    });
   }
 
   private finalizeFromResult(operationId: string): void {

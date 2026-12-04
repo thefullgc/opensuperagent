@@ -13,13 +13,16 @@ import {
   type ShellExecutor,
 } from "./types.js";
 
-type InProcessFacadeDeps = Parameters<typeof createPizzaFacadeFactory>[0];
+type InProcessFacadeDeps = Omit<
+  Parameters<typeof createPizzaFacadeFactory>[0],
+  "shell"
+>;
 
 /**
  * Today's process: Pizza sessions stay in this Node process.
- * `shell()` keeps the two host spawns apart, but App does not attach it
- * until the next migration step. Until then, `cli` still uses Pizza's own
- * `createLocalBashOperations` and CommandRunner still spawns with `scrubEnv()`.
+ * `shell()` keeps the two host spawns apart. `facadeFactory()` passes it to
+ * Pizza as `source: "cli"`; App passes the same executor to CommandRunner
+ * as `source: "operation"`.
  */
 export class InProcessBackend implements ExecutionBackend {
   readonly id = "inprocess";
@@ -37,7 +40,6 @@ export class InProcessBackend implements ExecutionBackend {
     return report;
   }
 
-  // Wired into Pizza `shell.operations` and CommandRunner in the next step.
   // cli keeps Pizza's host env; operation keeps scrubEnv() and /bin/sh.
   shell(): ShellExecutor {
     return this.executor;
@@ -52,7 +54,10 @@ export class InProcessBackend implements ExecutionBackend {
     if (!this.facadeDeps) {
       throw new Error("In-process backend is missing session dependencies");
     }
-    return createPizzaFacadeFactory(this.facadeDeps);
+    return createPizzaFacadeFactory({
+      ...this.facadeDeps,
+      shell: this.shell(),
+    });
   }
 
   async killScope(taskId: string, reason: string): Promise<void> {
@@ -126,9 +131,11 @@ export class InProcessBackend implements ExecutionBackend {
       this.untrack(request.taskId, scope);
       return Promise.reject(error);
     }
+    if (typeof child.pid === "number") request.onSpawn?.(child.pid);
 
-    return new Promise((resolve, reject) => {
+    return new Promise((resolve) => {
       let settled = false;
+      let timedOut = false;
       let timer: NodeJS.Timeout | undefined;
       const kill = () => {
         if (!child.pid) return;
@@ -153,13 +160,28 @@ export class InProcessBackend implements ExecutionBackend {
       };
       child.stdout?.on("data", (chunk: Buffer) => request.onData(chunk));
       child.stderr?.on("data", (chunk: Buffer) => request.onData(chunk));
+      // A missing cwd emits error and then close. The log line has to land
+      // before close, and the exit code (including Node's -2) stays on close.
+      child.once("error", (error) => {
+        try {
+          request.onData(Buffer.from(`${error}\n`));
+        } catch {
+          /* the caller records output; close still reports the exit */
+        }
+      });
       if (request.timeoutMs !== undefined && request.timeoutMs > 0) {
-        timer = setTimeout(kill, request.timeoutMs);
+        timer = setTimeout(() => {
+          timedOut = true;
+          kill();
+        }, request.timeoutMs);
       }
       if (signal.aborted) onAbort();
       else signal.addEventListener("abort", onAbort);
-      child.once("error", (error) => finish(() => reject(error)));
-      child.once("close", (code) => finish(() => resolve({ exitCode: code })));
+      child.once("close", (code, closeSignal) =>
+        finish(() =>
+          resolve({ exitCode: code, signal: closeSignal, timedOut }),
+        ),
+      );
     });
   }
 
