@@ -106,11 +106,10 @@ jobs:
             exit 1
           fi
           /usr/bin/bwrap --version
-      - name: Load AppArmor profile and delegate a cgroup
-        run: bash scripts/ci-bwrap-setup.sh
-      - name: Test runtime
-        run: npm test
-      - name: Bwrap integration
-        run: npx tsx --test test/bwrap-integration.test.ts
-        env:
-          OPENSUPERAGENT_BWRAP_INTEGRATION: "1"
+      # AppArmor, cgroup delegation, and the tests are one step. Hosted
+      # runners keep the job in a service cgroup; a later step would be put
+      # back there and could not enter the delegated leaf.
+      - name: Load AppArmor profile, delegate cgroup, and test
+        run: |
+          set -euo pipefail
+          bash scripts/ci-bwrap-setup.sh --exec -- bash -c 'npm test && OPENSUPERAGENT_BWRAP_INTEGRATION=1 npx tsx --test test/bwrap-integration.test.ts'
