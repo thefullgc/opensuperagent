@@ -76,7 +76,70 @@ describe_cgroup() {
   parent="$(dirname "${current}")"
   echo "cgroup current=${current}"
   echo "cgroup parent=${parent} type=$(cat "${parent}/cgroup.type" 2>/dev/null || echo missing) subtree=$(cat "${parent}/cgroup.subtree_control" 2>/dev/null || echo missing)"
-  echo "cgroup self type=$(cat "${current}/cgroup.type" 2>/dev/null || echo missing)"
+  echo "cgroup self type=$(cat "${current}/cgroup.type" 2>/dev/null || echo missing) controllers=$(cat "${current}/cgroup.controllers" 2>/dev/null || echo missing) subtree=$(cat "${current}/cgroup.subtree_control" 2>/dev/null || echo missing)"
+}
+
+# cgroup.procs is a cgroupfs file: st_size stays 0 even when it lists pids.
+cgroup_procs_empty() {
+  [[ -z "$(cat "$1/cgroup.procs")" ]]
+}
+
+drain_into() {
+  local src="$1"
+  local dest="$2"
+  local round pid
+  for round in 1 2 3 4 5 6 7 8; do
+    if cgroup_procs_empty "${src}"; then
+      return 0
+    fi
+    while read -r pid; do
+      [[ -n "${pid}" ]] || continue
+      echo "${pid}" | sudo tee "${dest}/cgroup.procs" >/dev/null || true
+    done < "${src}/cgroup.procs"
+  done
+  cgroup_procs_empty "${src}"
+}
+
+# Turn $1 into an inner node: processes live in $1/init, controllers are
+# enabled on $1, and this user can create sibling leaves. Only safe when $1
+# is already a delegated domain (a systemd scope with Delegate=yes). Doing
+# this to the hosted service cgroup yields "domain invalid" children.
+delegate_current() {
+  local current="$1"
+  local init="${current}/init"
+  local available enable controller
+  sudo mkdir -p "${init}"
+  if ! drain_into "${current}" "${init}"; then
+    echo "could not move every process out of ${current}" >&2
+    cat "${current}/cgroup.procs" >&2 || true
+    return 1
+  fi
+  available="$(cat "${current}/cgroup.controllers" 2>/dev/null || true)"
+  enable=""
+  for controller in memory cpu pids; do
+    if [[ " ${available} " == *" ${controller} "* ]]; then
+      enable+="+${controller} "
+    fi
+  done
+  if [[ "${enable}" != *"+memory"* ]]; then
+    echo "memory is not delegable from ${current} (controllers: ${available:-none})" >&2
+    return 1
+  fi
+  if ! printf '%s\n' "${enable}" | sudo tee "${current}/cgroup.subtree_control" >/dev/null; then
+    echo "failed to enable controllers on ${current}: ${enable}" >&2
+    return 1
+  fi
+  local node
+  for node in \
+    "${current}" \
+    "${current}/cgroup.procs" \
+    "${current}/cgroup.subtree_control" \
+    "${init}" \
+    "${init}/cgroup.procs"
+  do
+    sudo chown "$(id -u):$(id -g)" "${node}" || true
+  done
+  echo "delegated ${current} (${enable}) leaf=$(self_cgroup_dir)"
 }
 
 # Run "$@" once this process can create a sibling cgroup and enter it.
@@ -120,9 +183,19 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
       shift
     fi
     describe_cgroup
-    parent="$(dirname "$(self_cgroup_dir)")"
-    probe_cgroup "${parent}"
-    echo "cgroup parent ready: ${parent}"
+    current="$(self_cgroup_dir)"
+    parent="$(dirname "${current}")"
+    if probe_cgroup "${parent}"; then
+      echo "cgroup parent ready: ${parent}"
+      exec "$@"
+    fi
+    # The scope itself is the delegation root. Its parent (system.slice) is
+    # not writable. Move into a leaf and enable controllers here.
+    echo "delegating scope ${current}" >&2
+    delegate_current "${current}"
+    describe_cgroup
+    probe_cgroup "${current}"
+    echo "cgroup scope ready: ${current}"
     exec "$@"
   fi
   install_apparmor_profile
