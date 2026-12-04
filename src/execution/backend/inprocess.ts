@@ -137,6 +137,9 @@ export class InProcessBackend implements ExecutionBackend {
       let settled = false;
       let timedOut = false;
       let timer: NodeJS.Timeout | undefined;
+      let grace: NodeJS.Timeout | undefined;
+      let exitCode: number | null = null;
+      let exitSignal: NodeJS.Signals | null = null;
       const kill = () => {
         if (!child.pid) return;
         try {
@@ -154,9 +157,23 @@ export class InProcessBackend implements ExecutionBackend {
         if (settled) return;
         settled = true;
         if (timer) clearTimeout(timer);
+        if (grace) clearTimeout(grace);
         signal.removeEventListener("abort", onAbort);
         this.untrack(request.taskId, scope);
+        child.stdout?.destroy();
+        child.stderr?.destroy();
         done();
+      };
+      // `close` waits until every stdio copy is gone. A detached command that
+      // writes nothing (sleep) can exit on macOS while those pipes stay open,
+      // so settle on `exit` and only briefly wait for the last chunks.
+      const succeed = () =>
+        finish(() =>
+          resolve({ exitCode, signal: exitSignal, timedOut }),
+        );
+      const armGrace = () => {
+        if (grace) clearTimeout(grace);
+        grace = setTimeout(succeed, 100);
       };
       child.stdout?.on("data", (chunk: Buffer) => request.onData(chunk));
       child.stderr?.on("data", (chunk: Buffer) => request.onData(chunk));
@@ -168,6 +185,18 @@ export class InProcessBackend implements ExecutionBackend {
         } catch {
           /* the caller records output; close still reports the exit */
         }
+        if (exitCode === null) exitCode = 1;
+        armGrace();
+      });
+      child.once("exit", (code, exitSig) => {
+        exitCode = code;
+        exitSignal = exitSig;
+        armGrace();
+      });
+      child.once("close", (code, closeSignal) => {
+        exitCode = code;
+        exitSignal = closeSignal;
+        succeed();
       });
       if (request.timeoutMs !== undefined && request.timeoutMs > 0) {
         timer = setTimeout(() => {
@@ -177,11 +206,6 @@ export class InProcessBackend implements ExecutionBackend {
       }
       if (signal.aborted) onAbort();
       else signal.addEventListener("abort", onAbort);
-      child.once("close", (code, closeSignal) =>
-        finish(() =>
-          resolve({ exitCode: code, signal: closeSignal, timedOut }),
-        ),
-      );
     });
   }
 

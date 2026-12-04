@@ -287,7 +287,7 @@ it("serve exits on an unregistered backend instead of sandbox start", () => {
   }
 });
 
-it("keeps host env on cli and scrubEnv on operation", { timeout: 20_000 }, async () => {
+it("keeps host env on cli and scrubEnv on operation", { timeout: 40_000 }, async () => {
   const dir = mkdtempSync(join(tmpdir(), "osa-backend-shell-"));
   const backend = new InProcessBackend();
   const previousProbe = process.env.OSA_PROBE;
@@ -295,25 +295,40 @@ it("keeps host env on cli and scrubEnv on operation", { timeout: 20_000 }, async
   process.env.OSA_PROBE = "1";
   process.env.NODE_OSA_PROBE = "kept";
   try {
-    const cli = await runShell(backend, "cli", shellProbe, dir);
+    const cli = await within("cli probe", runShell(backend, "cli", shellProbe, dir));
     assert.equal(cli.exitCode, 0);
     assert.equal(cli.output, "1|kept|set");
 
-    const operation = await runShell(backend, "operation", shellProbe, dir);
+    const operation = await within(
+      "operation probe",
+      runShell(backend, "operation", shellProbe, dir),
+    );
     assert.equal(operation.exitCode, 0);
     assert.equal(operation.output, "<unset>|kept|set");
 
     const started = Date.now();
-    const unlimited = await runShell(backend, "operation", "sleep 0.3", dir, 0);
+    const unlimited = await within(
+      "operation sleep",
+      runShell(backend, "operation", "sleep 0.3", dir, 0),
+    );
     assert.equal(unlimited.exitCode, 0);
     assert.ok(Date.now() - started >= 250);
 
-    const cliUnlimited = await runShell(backend, "cli", "sleep 0.2", dir, 0);
+    const cliUnlimited = await within(
+      "cli sleep",
+      runShell(backend, "cli", "sleep 0.2", dir, 0),
+    );
     assert.equal(cliUnlimited.exitCode, 0);
-    await assert.rejects(runShell(backend, "cli", "sleep 30", dir, 200), /timeout:200/);
+    await within(
+      "cli timeout",
+      assert.rejects(runShell(backend, "cli", "sleep 30", dir, 200), /timeout:200/),
+    );
 
     const killedAt = Date.now();
-    const killed = await runShell(backend, "operation", "sleep 30", dir, 300);
+    const killed = await within(
+      "operation timeout",
+      runShell(backend, "operation", "sleep 30", dir, 300),
+    );
     assert.equal(killed.exitCode, null);
     assert.ok(Date.now() - killedAt < 5_000);
 
@@ -330,14 +345,9 @@ it("keeps host env on cli and scrubEnv on operation", { timeout: 20_000 }, async
         ready();
       },
     });
-    await Promise.race([
-      readyPromise,
-      new Promise((_, reject) =>
-        setTimeout(() => reject(new Error("operation shell did not start")), 5_000),
-      ),
-    ]);
+    await within("operation start", readyPromise, 5_000);
     await backend.killScope("scope", "stop");
-    assert.equal((await pending).exitCode, null);
+    assert.equal((await within("operation kill", pending)).exitCode, null);
   } finally {
     await backend.close();
     if (previousProbe === undefined) delete process.env.OSA_PROBE;
@@ -541,6 +551,14 @@ it("serves the default inprocess backend", async () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+function within<T>(step: string, work: Promise<T>, ms = 10_000): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`timed out at ${step}`)), ms);
+  });
+  return Promise.race([work, timeout]).finally(() => clearTimeout(timer));
+}
 
 function runShell(
   backend: InProcessBackend,
