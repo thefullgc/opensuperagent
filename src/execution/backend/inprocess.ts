@@ -13,7 +13,7 @@ import {
   type ShellExecutor,
 } from "./types.js";
 
-type InProcessFacadeDeps = Omit<
+export type InProcessFacadeDeps = Omit<
   Parameters<typeof createPizzaFacadeFactory>[0],
   "shell"
 >;

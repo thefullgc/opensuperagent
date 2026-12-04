@@ -8,6 +8,7 @@ import { DeliveryService } from "./delivery/index.js";
 import { ConsoleChannelIngress } from "./channels/index.js";
 import { WorkspaceManager, CommandRunner } from "./execution/index.js";
 import {
+  BwrapBackend,
   createBackendRegistry,
   executionBackendId,
   InProcessBackend,
@@ -159,18 +160,24 @@ export class App {
       workerControls: this.workerControls,
       events: this.events,
     };
+    const facadeDeps = {
+      ...deps,
+      paths: this.paths,
+      resolveModel: (owner: "router" | "worker", profile?: string) =>
+        this.settings.resolve(owner, profile),
+      routerSystemPrompt: () =>
+        buildRouterSystemPrompt(
+          config,
+          this.store.catalog.listActiveDefinitions(),
+        ),
+      redact: (message: string) => this.settings.redact(message),
+    };
+    // Phase 1 bwrap still builds Pizza facades in this process and sandboxes
+    // only shell(). Phase 2 session facades are not implemented.
     if (this.backend instanceof InProcessBackend) {
-      this.backend.bindFacadeDeps({
-        ...deps,
-        paths: this.paths,
-        resolveModel: (owner, profile) => this.settings.resolve(owner, profile),
-        routerSystemPrompt: () =>
-          buildRouterSystemPrompt(
-            config,
-            this.store.catalog.listActiveDefinitions(),
-          ),
-        redact: (message) => this.settings.redact(message),
-      });
+      this.backend.bindFacadeDeps(facadeDeps);
+    } else if (this.backend instanceof BwrapBackend) {
+      this.backend.bindFacadeDeps(facadeDeps);
     }
     this.sessions = new SessionManager(
       this.store,

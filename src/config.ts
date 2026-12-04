@@ -25,6 +25,24 @@ const SourceSchema = z.object({
   source: z.string(),
 });
 
+const BwrapConfigSchema = z.object({
+  path: z.string().min(1).default("/usr/bin/bwrap"),
+  min_version: z
+    .string()
+    .regex(/^\d+\.\d+\.\d+$/)
+    .default("0.12.0"),
+  runner: z.enum(["shell", "session"]).default("shell"),
+  cgroup: z.boolean().default(false),
+  memory_max: z
+    .string()
+    .regex(/^\d+[KMG]?$/)
+    .default("512M"),
+  cpu_quota_percent: z.number().positive().default(50),
+  pids_max: z.number().int().positive().default(128),
+  // Phase 1 always unshares the network. Allowing it is a later change.
+  network: z.literal("deny").default("deny"),
+});
+
 const ConfigSchema = z.object({
   instance: z
     .object({
@@ -49,6 +67,9 @@ const ConfigSchema = z.object({
       // Omitted means inprocess. Zod only checks a non-empty string so a
       // backend registered later does not need a schema enum. There is no "auto".
       backend: z.string().min(1).optional(),
+      // Parsed when present. The in-process backend does not read it; bwrap
+      // reads it only after that id is selected.
+      bwrap: BwrapConfigSchema.optional(),
     })
     .prefault({}),
   supervisor: z

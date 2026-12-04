@@ -20,6 +20,20 @@ router:
 execution:
   exec_timeout_sec: 120
   default_deadline_sec: 1800
+  # Omitted backend is inprocess on macOS and Linux. Do not default this to bwrap.
+  # Linux bwrap (Phase 1, runner shell) needs an absolute bubblewrap >= 0.12.0.
+  # Ubuntu 24.04's 0.9.0 package is not enough. A failed preflight exits;
+  # it does not fall back to inprocess.
+  # backend: bwrap
+  # bwrap:
+  #   path: /usr/bin/bwrap
+  #   min_version: 0.12.0
+  #   runner: shell
+  #   cgroup: true
+  #   memory_max: 512M
+  #   cpu_quota_percent: 50
+  #   pids_max: 128
+  #   network: deny
 
 supervisor:
   max_turn_duration_sec: 1200

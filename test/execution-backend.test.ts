@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { App } from "../src/app.js";
-import { loadConfig } from "../src/config.js";
+import { loadConfig, type AppConfig } from "../src/config.js";
 import {
   BackendSelectionError,
   InProcessBackend,
@@ -55,6 +55,34 @@ function backendLine(lines: string[]): Record<string, unknown> {
   const reports = lines.filter((line) => line.startsWith("[backend] "));
   assert.equal(reports.length, 1, lines.join("\n"));
   return JSON.parse(reports[0]!.slice("[backend] ".length)) as Record<string, unknown>;
+}
+
+async function assertBwrapSelection(config: AppConfig): Promise<void> {
+  let backend: Awaited<ReturnType<typeof selectExecutionBackend>> | undefined;
+  try {
+    const captured = await captureLogs(() =>
+      selectExecutionBackend(createBackendRegistry(), config),
+    );
+    backend = captured.value;
+    assert.equal(backend.id, "bwrap");
+    assert.equal(backendLine(captured.lines).id, "bwrap");
+    assert.equal(backendLine(captured.lines).available, true);
+  } catch (err) {
+    if (backend) throw err;
+    assert.ok(err instanceof BackendSelectionError, String(err));
+    assert.equal(err.code, "BACKEND_SELECTION");
+    assert.equal(err.report.id, "bwrap");
+    assert.notEqual(err.code, "SANDBOX_START");
+    assert.equal(err instanceof SandboxStartError, false);
+    assert.ok(err.report.reasons.length > 0);
+    assert.equal(
+      err.report.reasons.some((reason) => reason.includes("not registered")),
+      false,
+    );
+    return;
+  } finally {
+    await backend?.close();
+  }
 }
 
 function selectionError(id: string) {
@@ -144,7 +172,7 @@ it("lets the env var override the file and rejects auto and unknown ids", async 
 
     writeFileSync(file, JSON.stringify({ execution: { backend: "inprocess" } }));
     const fileInprocess = loadConfig(file);
-    for (const id of ["auto", "bwrap", "docker", "seatbelt"]) {
+    for (const id of ["auto", "docker", "seatbelt"]) {
       await withBackendEnv(id, async () => {
         assert.equal(loadConfig(file).execution.backend, id);
         await assert.rejects(
@@ -153,6 +181,11 @@ it("lets the env var override the file and rejects auto and unknown ids", async 
         );
       });
     }
+
+    await withBackendEnv("bwrap", async () => {
+      assert.equal(loadConfig(file).execution.backend, "bwrap");
+      await assertBwrapSelection(fileInprocess);
+    });
 
     writeFileSync(file, JSON.stringify({ execution: { backend: "auto" } }));
     await withBackendEnv(undefined, async () => {
@@ -168,10 +201,7 @@ it("lets the env var override the file and rejects auto and unknown ids", async 
     await withBackendEnv("", async () => {
       const loaded = loadConfig(file);
       assert.equal(loaded.execution.backend, "bwrap");
-      await assert.rejects(
-        () => selectExecutionBackend(createBackendRegistry(), loaded),
-        selectionError("bwrap"),
-      );
+      await assertBwrapSelection(loaded);
     });
 
     writeFileSync(file, JSON.stringify({ execution: { backend: "" } }));

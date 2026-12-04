@@ -68,3 +68,49 @@ jobs:
           path: artifacts/
           if-no-files-found: error
           retention-days: 14
+
+  # Explicit bwrap backend. The matrix jobs above do not install bubblewrap.
+  bwrap:
+    name: ubuntu / bwrap
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: "22.13.0"
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            web/package-lock.json
+      - name: Install server dependencies
+        run: npm ci
+      - name: Install web dependencies
+        run: npm ci --prefix web
+      - name: Build bubblewrap 0.12.0
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y meson ninja-build libcap-dev pkg-config git build-essential
+          rm -rf /tmp/bubblewrap
+          git clone --depth 1 --branch v0.12.0 https://github.com/containers/bubblewrap.git /tmp/bubblewrap
+          meson setup /tmp/bubblewrap/build /tmp/bubblewrap --buildtype=release
+          meson compile -C /tmp/bubblewrap/build
+          sudo install -m 0755 /tmp/bubblewrap/build/bwrap /usr/bin/bwrap
+          if [[ -u /usr/bin/bwrap ]]; then
+            echo "refusing a setuid bwrap" >&2
+            exit 1
+          fi
+          /usr/bin/bwrap --version
+      - name: Load AppArmor profile and delegate a cgroup
+        run: bash scripts/ci-bwrap-setup.sh
+      - name: Test runtime
+        run: npm test
+      - name: Bwrap integration
+        run: npx tsx --test test/bwrap-integration.test.ts
+        env:
+          OPENSUPERAGENT_BWRAP_INTEGRATION: "1"
