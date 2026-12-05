@@ -140,13 +140,7 @@ export class App {
       this.delivery,
       this.workspaces,
       (taskId, operationId) => {
-        if (operationId) this.runner.stop(operationId);
-        void this.sessions.get(taskId)?.abort("stop");
-        this.events.emit({
-          scope: taskId,
-          kind: "stop",
-          summary: `Task ${taskId} stopped`,
-        });
+        void this.stopTaskExecution(taskId, operationId);
       },
     );
     this.workerControls = new WorkerControls(
@@ -210,6 +204,7 @@ export class App {
       this.store,
       config,
       this.sessions,
+      (taskId, reason) => this.backend.killScope(taskId, reason),
     );
     this.githubPolling = new GithubPolling(
       this.settings,
@@ -382,6 +377,32 @@ export class App {
     if (result.decision?.kind === "control")
       this.handleStop(result.decision.taskId);
     return result;
+  }
+
+  /**
+   * Task stop: kill the backend scope, then abort the facade and the runner.
+   * The event follows those calls. A scope failure still aborts the session.
+   */
+  private async stopTaskExecution(
+    taskId: string,
+    operationId: string | null,
+  ): Promise<void> {
+    try {
+      await this.backend.killScope(taskId, "stop");
+    } catch (err) {
+      console.error(`[app] killScope ${taskId} failed`, err);
+    }
+    try {
+      await this.sessions.get(taskId)?.abort("stop");
+    } catch (err) {
+      console.error(`[app] abort ${taskId} failed`, err);
+    }
+    if (operationId) this.runner.stop(operationId);
+    this.events.emit({
+      scope: taskId,
+      kind: "stop",
+      summary: `Task ${taskId} stopped`,
+    });
   }
 
   handleStop(taskId: string): void {

@@ -3,7 +3,17 @@ import type { AppConfig } from "../config.js";
 import type { SessionManager } from "../session/manager.js";
 
 /**
+ * App owns the ExecutionBackend. Supervisor only asks this callback to stop
+ * the scope, then aborts the session handle itself.
+ */
+export type ScopeAbort = (
+  taskId: string,
+  reason: string,
+) => void | Promise<void>;
+
+/**
  * In-process supervisor — runs on an interval.
+ * It talks to SessionManager for the facade abort and never sees a backend.
  */
 export class Supervisor {
   private timer: NodeJS.Timeout | null = null;
@@ -13,6 +23,7 @@ export class Supervisor {
     private readonly store: Store,
     private readonly config: AppConfig,
     private readonly sessions: SessionManager,
+    private readonly onAbortScope: ScopeAbort,
   ) {}
 
   start(): void {
@@ -54,6 +65,13 @@ export class Supervisor {
         console.warn(`[supervisor] run ${run.id} exceeded max_turn_duration`);
         const session = this.store.sessions.get(run.sessionId);
         if (session) {
+          // Scope first, even when the facade is not open (a background
+          // command can still be running). A kill failure must not skip abort.
+          try {
+            await this.onAbortScope(session.owner, "max_turn_duration");
+          } catch (err) {
+            console.error("[supervisor] scope abort failed", err);
+          }
           const handle = this.sessions.get(session.owner);
           await handle?.abort("max_turn_duration");
         }

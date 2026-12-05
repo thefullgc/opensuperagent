@@ -114,6 +114,28 @@ if (process.env.OPENSUPERAGENT_BWRAP_INTEGRATION === "1") {
         const procs = readFileSync(join(cgroup, "cgroup.procs"), "utf8").trim();
         return procs === "";
       });
+
+      const readyScope = join(workspace, "ready-scope");
+      let scopePid = 0;
+      const pendingScope = backend.shell().exec({
+        taskId: "task_bwrap",
+        source: "cli",
+        command: "touch ready-scope && sleep 30",
+        cwd: workspace,
+        onData() {},
+        onSpawn(pid) {
+          scopePid = pid;
+        },
+      });
+      await eventually(() => existsSync(readyScope));
+      assert.ok(scopePid > 0);
+      await backend.killScope("task_bwrap", "stop");
+      await assert.rejects(pendingScope, /aborted/);
+      await eventually(() => {
+        const procs = readFileSync(join(cgroup, "cgroup.procs"), "utf8").trim();
+        return procs === "";
+      });
+      assert.throws(() => process.kill(scopePid, 0));
     } finally {
       if (previous === undefined) delete process.env.OSA_TEST_SECRET;
       else process.env.OSA_TEST_SECRET = previous;
