@@ -5,6 +5,11 @@ import type { SessionManager } from "../session/manager.js";
 import type { InboxItem, Run, Trigger } from "../types.js";
 import type { WorkerControls } from "./controls.js";
 import type { EventBus } from "../events/bus.js";
+import {
+  earlierInputFromTrigger,
+  formatEarlierInputs,
+  type EarlierInput,
+} from "./recap.js";
 
 const MAX_RESULT_FOLLOWUPS = 2;
 
@@ -85,14 +90,16 @@ export class WorkerLoop {
           .map((row) => {
             const prior = this.store.triggers.get(String(row.trigger_id));
             return prior
-              ? `- earlier input ${prior.id} (${prior.source}): ${(this.paths ? triggerText(this.paths, prior) : prior.preview).slice(0, 4000)}`
-              : "";
+              ? earlierInputFromTrigger(
+                  prior,
+                  this.paths ? triggerText(this.paths, prior) : prior.preview,
+                )
+              : null;
           })
-          .join("\n")
-          .slice(-32000);
+          .filter((entry): entry is EarlierInput => entry !== null);
         const operation = this.store.operations.findActiveForTask(taskId);
         return (
-          `## Task objective\n${task.objective}\n\n## Runtime state\nCurrent UTC time: ${new Date().toISOString()}\nWorkspace: ${task.workspacePath}\nActive operation: ${operation ? `${operation.id} (${operation.status}), deadline=${operation.deadlineAt}. Do not poll or write while busy; wait for its completion event.` : "none"}\n\n## Earlier processed inputs (context; preserve outstanding requirements, do not repeat completed side effects)\n${history || "(none)"}\n\n## New inputs\n` +
+          `## Task objective\n${task.objective}\n\n## Runtime state\nCurrent UTC time: ${new Date().toISOString()}\nWorkspace: ${task.workspacePath}\nActive operation: ${operation ? `${operation.id} (${operation.status}), deadline=${operation.deadlineAt}. Do not poll or write while busy; wait for its completion event.` : "none"}\n\n## Earlier processed inputs (context; preserve outstanding requirements, do not repeat completed side effects)\n${formatEarlierInputs(history) || "(none)"}\n\n## New inputs\n` +
           formatWorkerBatch(
             orderInbox(items).map((i) => ({
               item: i,
