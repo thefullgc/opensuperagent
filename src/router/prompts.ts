@@ -19,10 +19,11 @@ Every input in this turn must be handled (dispatched or replied). Choose the mos
 export function buildRouterSystemPrompt(
   config: AppConfig,
   definitions: WorkerDefinitionSpec[],
+  instructions = config.router.instructions,
 ): string {
   const defs = definitions.map((d) => `- ${d.id}: ${d.description}`).join("\n");
-  const org = config.router.instructions?.trim()
-    ? `\n\nOrganization rules:\n${config.router.instructions.trim()}`
+  const org = instructions?.trim()
+    ? `\n\nOrganization rules:\n${instructions.trim()}`
     : "";
   return `${ROUTER_SYSTEM_PROMPT}\n\nActive Worker definitions:\n${defs || "(none)"}${org}`;
 }

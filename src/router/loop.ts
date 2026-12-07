@@ -1,9 +1,10 @@
+import type { AgentRuntime } from "../agents/runtime.js";
 import { triggerText } from "../ingress/text.js";
 import type { DataPaths } from "../paths.js";
 import type { Store } from "../storage/index.js";
 import type { AppConfig } from "../config.js";
 import type { SessionManager } from "../session/manager.js";
-import { buildRouterSystemPrompt, formatRouterBatch } from "./prompts.js";
+import { formatRouterBatch } from "./prompts.js";
 
 /**
  * Router turn loop.
@@ -17,7 +18,8 @@ export class RouterLoop {
     private readonly store: Store,
     private readonly sessions: SessionManager,
     private readonly config: AppConfig,
-    private readonly paths?: DataPaths,
+    private readonly paths: DataPaths | undefined,
+    private readonly agents: AgentRuntime,
   ) {}
 
   async tick(): Promise<boolean> {
@@ -33,10 +35,9 @@ export class RouterLoop {
 
     this.running = true;
     try {
-      const defs = this.store.catalog.listActiveDefinitions();
-      const systemPrompt = buildRouterSystemPrompt(this.config, defs);
+      await this.sessions.syncPin("router", this.agents.pinToken("router"));
       const handle = await this.sessions.open("router", {
-        systemPrompt,
+        systemPrompt: this.agents.routerPrompt(),
         model: this.config.models.router,
       });
 

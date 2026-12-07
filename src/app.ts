@@ -17,7 +17,7 @@ import {
 } from "./execution/backend/index.js";
 import { SessionManager, type FacadeFactory } from "./session/index.js";
 import { ensurePizzaRuntime } from "./session/pizza-agent.js";
-import { buildRouterSystemPrompt } from "./router/prompts.js";
+import { AgentRuntime, AgentStore } from "./agents/index.js";
 import { RouterTools, RouterLoop } from "./router/index.js";
 import { WorkerControls, WorkerLoop } from "./worker/index.js";
 import { Supervisor } from "./supervisor/index.js";
@@ -66,6 +66,8 @@ export class App {
   readonly watchdogLoop: WatchdogLoop;
   readonly supervisor: Supervisor;
   readonly settings: SettingsStore;
+  readonly agents: AgentStore;
+  readonly agentRuntime: AgentRuntime;
   readonly adapters: Adapters;
   readonly githubPolling: GithubPolling;
   readonly feishuConnection: FeishuConnection;
@@ -104,6 +106,17 @@ export class App {
         ? loadLlmConfig(process.cwd(), this.paths.root)
         : opts.legacyLlm,
     );
+    this.agents = new AgentStore(this.paths.root, {
+      routerInstructions: config.router.instructions,
+      lookupProvider: (id) => {
+        try {
+          return { models: this.settings.provider(id).models };
+        } catch {
+          return null;
+        }
+      },
+    });
+    this.agentRuntime = new AgentRuntime(this.agents, this.store, config);
     this.adapters = new Adapters(this.settings, this.store);
     this.ingress = new Ingress(this.store, this.paths, config, (source) => {
       if (source === "github" || source === "feishu" || source === "webhook")
@@ -142,6 +155,10 @@ export class App {
       (taskId, operationId) => {
         void this.stopTaskExecution(taskId, operationId);
       },
+      {
+        get: (id) => this.agentRuntime.definition(id),
+        list: () => this.agentRuntime.definitions(),
+      },
     );
     this.workerControls = new WorkerControls(
       this.store,
@@ -159,11 +176,10 @@ export class App {
       paths: this.paths,
       resolveModel: (owner: "router" | "worker", profile?: string) =>
         this.settings.resolve(owner, profile),
-      routerSystemPrompt: () =>
-        buildRouterSystemPrompt(
-          config,
-          this.store.catalog.listActiveDefinitions(),
-        ),
+      resolveSelection: (selection: { providerId: string; model: string }) =>
+        this.settings.resolveSelection(selection),
+      resolveRun: (session: { owner: string }) => this.agentRuntime.resolveRun(session),
+      routerSystemPrompt: () => this.agentRuntime.routerPrompt(),
       redact: (message: string) => this.settings.redact(message),
     };
     // Phase 1 bwrap still builds Pizza facades in this process and sandboxes
@@ -183,6 +199,7 @@ export class App {
       this.sessions,
       config,
       this.paths,
+      this.agentRuntime,
     );
     this.workerLoop = new WorkerLoop(
       this.store,
@@ -199,6 +216,7 @@ export class App {
       this.paths,
       this.events,
       config,
+      this.agentRuntime,
     );
     this.supervisor = new Supervisor(
       this.store,
@@ -245,12 +263,10 @@ export class App {
 
     if (!this.hasTestFacade && this.settings.ready) {
       await this.sessions.open("router", {
-        systemPrompt: buildRouterSystemPrompt(
-          this.config,
-          this.store.catalog.listActiveDefinitions(),
-        ),
+        systemPrompt: this.agentRuntime.routerPrompt(),
         model: this.config.models.router,
       });
+      this.sessions.rememberPin("router", this.agentRuntime.pinToken("router"));
     }
 
     this.delivery.recoverInterrupted();

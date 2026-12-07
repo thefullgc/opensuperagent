@@ -14,6 +14,8 @@ export interface WorkerDefinition {
   tools: string[];
   cli?: { allowShell: boolean };
   skills: string[];
+  agentRef?: { agentId: string; version: number };
+  modelSelection?: { providerId: string; model: string };
 }
 export interface Task {
   id: string;
@@ -249,6 +251,41 @@ export interface FeishuConnectionStatus {
   receivedEvents: number;
   ignoredEvents: number;
 }
+export type AgentRole = "router" | "worker" | "watchdog";
+export interface AgentParameters {
+  instructions: string;
+  description: string;
+  providerId: string | null;
+  model: string | null;
+  tools: string[];
+  allowShell: boolean | null;
+  skills: string[];
+}
+export interface AgentVersion {
+  version: number;
+  createdAt: string;
+  parameters: AgentParameters;
+}
+export interface AgentRecord {
+  id: string;
+  name: string;
+  role: AgentRole;
+  createdAt: string;
+  versions: AgentVersion[];
+}
+export interface AgentBinding {
+  agentId: string;
+  version: number;
+}
+export interface AgentCatalog {
+  revision: number;
+  agents: AgentRecord[];
+  bindings: {
+    router: AgentBinding | null;
+    watchdog: AgentBinding | null;
+    workers: Record<string, AgentBinding>;
+  };
+}
 export const api = {
   resolveDelivery: (id: string, status: "sent" | "failed") =>
     req(`/api/deliveries/${id}/resolve`, {
@@ -273,6 +310,43 @@ export const api = {
     req<RuntimeSettings>("/api/settings/routing", {
       method: "PUT",
       body: JSON.stringify(routing),
+    }),
+  agents: () => req<AgentCatalog>("/api/agents"),
+  createAgent: (agent: {
+    id: string;
+    name: string;
+    role: AgentRole;
+    parameters?: Partial<AgentParameters>;
+  }) =>
+    req<AgentCatalog>("/api/agents", {
+      method: "POST",
+      body: JSON.stringify(agent),
+    }),
+  saveAgentVersion: (
+    id: string,
+    body: { parameters: Partial<AgentParameters> },
+  ) =>
+    req<AgentCatalog>(`/api/agents/${encodeURIComponent(id)}/versions`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  renameAgent: (id: string, name: string) =>
+    req<AgentCatalog>(`/api/agents/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify({ name }),
+    }),
+  deleteAgent: (id: string) =>
+    req<AgentCatalog>(`/api/agents/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+  saveAgentBindings: (bindings: {
+    router?: AgentBinding | null;
+    watchdog?: AgentBinding | null;
+    workers?: Record<string, AgentBinding | null>;
+  }) =>
+    req<AgentCatalog>("/api/agents/bindings", {
+      method: "PUT",
+      body: JSON.stringify(bindings),
     }),
   providerModels: (id: string) =>
     req<{

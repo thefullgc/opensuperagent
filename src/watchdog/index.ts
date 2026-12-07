@@ -1,5 +1,6 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { AgentRuntime } from "../agents/runtime.js";
 import type { AppConfig } from "../config.js";
 import type { EventBus } from "../events/bus.js";
 import type { DataPaths } from "../paths.js";
@@ -20,6 +21,14 @@ phase is diagnosis: state whether the Task is actually stalled, what evidence
 supports that, and what a human or Router should do next. Be concise and do not
 invent progress that is not present in the records.`;
 
+/** Base Watchdog prompt plus the pinned version's extra instructions. */
+export function buildWatchdogSystemPrompt(instructions = ""): string {
+  const extra = instructions.trim()
+    ? `\n\nAdditional instructions:\n${instructions.trim()}`
+    : "";
+  return `${WATCHDOG_SYSTEM_PROMPT}${extra}`;
+}
+
 interface WatchdogEvidence {
   readonly taskId: string;
   readonly status: string;
@@ -36,6 +45,7 @@ export class WatchdogLoop {
     private readonly paths: DataPaths,
     private readonly events: EventBus,
     private readonly config: AppConfig,
+    private readonly agents: AgentRuntime,
   ) {}
 
   async tick(): Promise<boolean> {
@@ -44,8 +54,12 @@ export class WatchdogLoop {
     if (!this.sessions.isIdle(WATCHDOG_OWNER)) return false;
     if (this.store.inbox.listPending(WATCHDOG_OWNER).length === 0) return false;
 
+    await this.sessions.syncPin(
+      WATCHDOG_OWNER,
+      this.agents.pinToken("watchdog"),
+    );
     const handle = await this.sessions.open(WATCHDOG_OWNER, {
-      systemPrompt: WATCHDOG_SYSTEM_PROMPT,
+      systemPrompt: this.agents.watchdogPrompt(),
     });
     const batch = this.sessions.beginRun(WATCHDOG_OWNER, (items) =>
       this.formatBatch(items),

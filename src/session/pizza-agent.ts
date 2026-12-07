@@ -8,6 +8,7 @@ import type { RouterTools } from "../router/tools.js";
 import type { WorkerControls } from "../worker/controls.js";
 import type { EventBus } from "../events/bus.js";
 import type { LlmConfig } from "../llm/types.js";
+import type { ModelSelection } from "../types.js";
 import type { FacadeFactory, SessionFacadeHandle } from "./manager.js";
 import { TaggingStore, type EventAppendInput } from "./tagging-store.js";
 import {
@@ -139,6 +140,13 @@ export function createPizzaFacadeFactory(deps: {
   workerControls: WorkerControls;
   events: EventBus;
   resolveModel: (owner: "router" | "worker", profile?: string) => LlmConfig;
+  resolveSelection: (selection: ModelSelection) => LlmConfig;
+  /** Current pin for this session. Workers return the task snapshot, not the live pin. */
+  resolveRun: (session: { owner: string }) => {
+    systemPrompt: string;
+    selection: ModelSelection | null;
+    toolNames?: string[];
+  };
   routerSystemPrompt?: () => string;
   redact?: (message: string) => string;
   /** Host spawn for allowShell. Omitted from the session when shell is disabled. */
@@ -167,12 +175,20 @@ export function createPizzaFacadeFactory(deps: {
     mkdirSync(agentDir, { recursive: true });
     const auth = pizza.AuthStorage.inMemory();
     const registry = pizza.ModelRegistry.inMemory(auth);
+    const opening = deps.resolveRun(session);
     const resolveModel = () => {
-      const cfg = deps.resolveModel(
-        isRouter || isWatchdog ? "router" : "worker",
-        modelName,
-      );
-      const modelId = isRouter || isWatchdog ? cfg.routerModel : cfg.workerModel;
+      const spec = deps.resolveRun(session);
+      const cfg = spec.selection
+        ? deps.resolveSelection(spec.selection)
+        : deps.resolveModel(
+            isRouter || isWatchdog ? "router" : "worker",
+            modelName,
+          );
+      const modelId = spec.selection
+        ? spec.selection.model
+        : isRouter || isWatchdog
+          ? cfg.routerModel
+          : cfg.workerModel;
       registry.registerProvider(cfg.provider, {
         baseUrl: cfg.baseUrl,
         apiKey: cfg.apiKey,
@@ -200,11 +216,10 @@ export function createPizzaFacadeFactory(deps: {
     };
     const model = resolveModel();
     const redact = (message: string) => deps.redact?.(message) ?? message;
-    const chatTools = isRouter
-      ? ROUTER_CHAT_TOOLS
-      : isWatchdog
-        ? WATCHDOG_CHAT_TOOLS
-        : [];
+    const chatTools = filterChatTools(
+      isRouter ? ROUTER_CHAT_TOOLS : isWatchdog ? WATCHDOG_CHAT_TOOLS : [],
+      opening.toolNames,
+    );
 
     let activeRunId = "";
     let yielded = false;
@@ -318,7 +333,7 @@ export function createPizzaFacadeFactory(deps: {
           }
         : undefined,
       resourceLoaderOptions: {
-        systemPrompt: systemPrompt ?? "",
+        systemPrompt: opening.systemPrompt || systemPrompt || "",
         noExtensions: true,
         noBuiltinExtensions: true,
         noSkills: true,
@@ -445,10 +460,13 @@ export function createPizzaFacadeFactory(deps: {
         llmCalls = 0;
         overBudget = false;
         // Snapshot credentials and model once per Run, including reused sessions.
+        const spec = deps.resolveRun(session);
+        facade.systemPrompt =
+          spec.systemPrompt ||
+          (isRouter ? deps.routerSystemPrompt?.() : undefined) ||
+          facade.systemPrompt;
         const runModel = resolveModel();
         facade.setModel(runModel, "off");
-        if (isRouter && deps.routerSystemPrompt)
-          facade.systemPrompt = deps.routerSystemPrompt();
         activeRunId = active.id;
         tagging.beginRun(active.id);
         deps.events.emit({
@@ -540,6 +558,16 @@ export function createPizzaFacadeFactory(deps: {
     };
     return handle;
   };
+}
+
+function filterChatTools(
+  tools: typeof ROUTER_CHAT_TOOLS,
+  names: string[] | undefined,
+) {
+  if (!names?.length) return tools;
+  const allowed = new Set(names);
+  const selected = tools.filter((tool) => allowed.has(tool.function.name));
+  return selected.length ? selected : tools;
 }
 
 function contentText(content: unknown): string {

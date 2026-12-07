@@ -27,6 +27,7 @@ import {
   CommandIcon,
   CpuIcon,
   GearSixIcon,
+  IdentificationCardIcon,
   ListIcon,
   MagnifyingGlassIcon,
   PaperPlaneTiltIcon,
@@ -67,6 +68,11 @@ const ProvidersPage = lazy(() =>
     default: module.ProvidersPage,
   })),
 );
+const AgentsPage = lazy(() =>
+  import("./pages/AgentsPage").then((module) => ({
+    default: module.AgentsPage,
+  })),
+);
 const RouterPage = lazy(() =>
   import("./pages/RouterPage").then((module) => ({ default: module.RouterPage })),
 );
@@ -90,6 +96,7 @@ type Page =
   | "skills"
   | "connections"
   | "providers"
+  | "agents"
   | "system";
 const pages: {
   id: Page;
@@ -137,6 +144,12 @@ const pages: {
     id: "providers",
     label: "nav.providers",
     icon: CpuIcon,
+    group: "nav.groupCapabilities",
+  },
+  {
+    id: "agents",
+    label: "nav.agents",
+    icon: IdentificationCardIcon,
     group: "nav.groupCapabilities",
   },
 ];
@@ -598,6 +611,15 @@ export default function App() {
                             <CpuIcon size={15} />
                             <span>{d.model}</span>
                           </div>
+                          {d.agentRef && (
+                            <div className="worker-model">
+                              <IdentificationCardIcon size={15} />
+                              <span>
+                                {tr("agents.pinned")} {d.agentRef.agentId}@
+                                {d.agentRef.version}
+                              </span>
+                            </div>
+                          )}
                           <div className="worker-capabilities">
                             <span>
                               {d.tools.length}
@@ -672,6 +694,15 @@ export default function App() {
                   }
                 >
                   <ProvidersPage data={data} />
+                </Suspense>
+              )}
+              {page === "agents" && (
+                <Suspense
+                  fallback={
+                    <div className="loading-state">{tr("shell.loading")}</div>
+                  }
+                >
+                  <AgentsPage data={data} />
                 </Suspense>
               )}
               {page === "system" && (

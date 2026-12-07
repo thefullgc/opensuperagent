@@ -10,6 +10,7 @@ import type { App } from "../app.js";
 import { parseListen } from "../config.js";
 import { newId } from "../ids.js";
 import { HttpError, readBody, parseBody } from "../channels/http.js";
+import { AgentError } from "../agents/store.js";
 import { SettingsError } from "../settings/store.js";
 import { LlmClient } from "../llm/client.js";
 import { ZodError } from "zod";
@@ -165,14 +166,12 @@ export class ApiServer {
       if (
         req.method === "DELETE" &&
         /^\/api\/settings\/providers\/[^/]+$/.test(path)
-      )
-        return json(
-          res,
-          200,
-          this.app.settings.removeProvider(
-            decodeURIComponent(path.split("/")[4]!),
-          ),
-        );
+      ) {
+        const providerId = decodeURIComponent(path.split("/")[4]!);
+        if (this.app.agents.usesProvider(providerId))
+          throw new SettingsError("Provider is in use by an agent version", 409);
+        return json(res, 200, this.app.settings.removeProvider(providerId));
+      }
       if (req.method === "PUT" && path === "/api/settings/routing") {
         const result = this.app.settings.saveRouting(await readJson(req));
         this.app.events.emit({
@@ -281,6 +280,44 @@ export class ApiServer {
       }
 
       const view = new ConsoleView(this.app);
+      if (req.method === "GET" && path === "/api/agents")
+        return json(res, 200, this.app.agents.snapshot());
+      if (req.method === "POST" && path === "/api/agents") {
+        const result = this.app.agents.create(await readJson(req));
+        this.app.events.emit({
+          scope: "system",
+          kind: "agents",
+          summary: "Custom agent created",
+        });
+        return json(res, 200, result);
+      }
+      if (req.method === "POST" && /^\/api\/agents\/[^/]+\/versions$/.test(path)) {
+        const id = decodeURIComponent(path.split("/")[3]!);
+        const result = this.app.agents.addVersion(id, await readJson(req));
+        this.app.events.emit({
+          scope: "system",
+          kind: "agents",
+          summary: `Agent ${id} saved a new version`,
+        });
+        return json(res, 200, result);
+      }
+      if (req.method === "PATCH" && /^\/api\/agents\/[^/]+$/.test(path)) {
+        const id = decodeURIComponent(path.split("/")[3]!);
+        return json(res, 200, this.app.agents.rename(id, await readJson(req)));
+      }
+      if (req.method === "DELETE" && /^\/api\/agents\/[^/]+$/.test(path)) {
+        const id = decodeURIComponent(path.split("/")[3]!);
+        return json(res, 200, this.app.agents.remove(id));
+      }
+      if (req.method === "PUT" && path === "/api/agents/bindings") {
+        const result = this.app.agents.saveBindings(await readJson(req));
+        this.app.events.emit({
+          scope: "system",
+          kind: "agents",
+          summary: "Agent version bindings updated",
+        });
+        return json(res, 200, result);
+      }
       if (req.method === "GET" && path === "/api/overview") {
         return json(res, 200, view.overview());
       }
@@ -483,7 +520,9 @@ export class ApiServer {
       json(res, 404, { error: "not found" });
     } catch (err) {
       const status =
-        err instanceof HttpError || err instanceof SettingsError
+        err instanceof HttpError ||
+        err instanceof SettingsError ||
+        err instanceof AgentError
           ? err.status
           : err instanceof ZodError || err instanceof SyntaxError
             ? 400

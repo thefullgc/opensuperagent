@@ -23,6 +23,10 @@ export class RouterTools {
       taskId: string,
       operationId: string | null,
     ) => void,
+    private readonly definitions?: {
+      get(id: string): WorkerDefinitionSpec | null;
+      list(): WorkerDefinitionSpec[];
+    },
   ) {}
 
   listTasks(): Task[] {
@@ -70,13 +74,11 @@ export class RouterTools {
       }
     }
 
-    const def = this.store.catalog.getDefinition(input.definition);
-    if (
-      !def ||
-      !this.store.catalog
-        .listActiveDefinitions()
-        .some((d) => d.id === input.definition)
-    ) {
+    const active = this.definitions?.list() ?? this.store.catalog.listActiveDefinitions();
+    const def =
+      this.definitions?.get(input.definition) ??
+      this.store.catalog.getDefinition(input.definition);
+    if (!def || !active.some((d) => d.id === input.definition)) {
       throw new Error(
         `Unknown or inactive worker definition: ${input.definition}`,
       );

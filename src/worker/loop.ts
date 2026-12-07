@@ -281,7 +281,7 @@ function orderInbox(items: InboxItem[]): InboxItem[] {
   return [...steer, ...rest];
 }
 
-function buildWorkerPrompt(systemPrompt: string, skills: string[]): string {
+export function buildWorkerPrompt(systemPrompt: string, skills: string[]): string {
   const skillLines =
     skills.length === 0
       ? ""

@@ -283,6 +283,23 @@ export class SettingsStore {
     this.commit({ ...structuredClone(this.state), adapters });
     return this.snapshot();
   }
+  /** Resolve a model chosen on an agent version. The model must already be attached to the provider. */
+  resolveSelection(selection: { providerId: string; model: string }): LlmConfig {
+    const provider = this.provider(selection.providerId);
+    if (!provider.models.includes(selection.model))
+      throw new SettingsError(
+        `Model ${selection.model} is not configured on provider ${provider.id}`,
+      );
+    return {
+      provider: provider.id,
+      protocol: provider.protocol,
+      baseUrl: provider.baseUrl,
+      apiKey: provider.apiKey,
+      routerModel: selection.model,
+      workerModel: selection.model,
+      maxTokens: provider.maxTokens,
+    };
+  }
   resolve(owner: "router" | "worker", profile?: string): LlmConfig {
     const route =
       owner === "router"
