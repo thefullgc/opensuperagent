@@ -41,6 +41,8 @@ const BwrapConfigSchema = z.object({
   pids_max: z.number().int().positive().default(128),
   // Phase 1 always unshares the network. Allowing it is a later change.
   network: z.literal("deny").default("deny"),
+  // How long the host waits for the Phase 2 child's hello.
+  hello_timeout_sec: z.number().int().positive().default(10),
 });
 
 const ConfigSchema = z.object({

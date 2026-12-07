@@ -4,6 +4,8 @@ import { join } from "node:path";
 import type { AppConfig } from "../../../config.js";
 import type { FacadeFactory } from "../../../session/manager.js";
 import { createPizzaFacadeFactory } from "../../../session/pizza-agent.js";
+import { ModelProxy } from "../egress.js";
+import { WorkerSession } from "./rpc-host.js";
 import type { InProcessFacadeDeps } from "../inprocess.js";
 import {
   BackendSelectionError,
@@ -47,6 +49,10 @@ export interface ResolvedBwrap {
   cpuQuotaPercent: number;
   pidsMax: number;
   network: "deny";
+  /** Milliseconds to wait for the Phase 2 child's hello. Default 10s. */
+  helloTimeoutMs?: number;
+  /** Milliseconds after session.abort before cgroup.kill. Default 2s. */
+  abortGraceMs?: number;
 }
 
 /** Defaults apply when `execution.bwrap` is omitted. Only this backend reads them. */
@@ -61,13 +67,15 @@ export function resolveBwrapConfig(config: AppConfig): ResolvedBwrap {
     cpuQuotaPercent: raw?.cpu_quota_percent ?? 50,
     pidsMax: raw?.pids_max ?? 128,
     network: "deny",
+    helloTimeoutMs: (raw?.hello_timeout_sec ?? 10) * 1000,
+    abortGraceMs: 2_000,
   };
 }
 
 /**
- * Phase 1 bubblewrap backend: one bwrap per command, one resident cgroup per
- * task when `execution.bwrap.cgroup` is true. File tools stay in this process.
- * `runner: session` is rejected at preflight and never falls back to inprocess.
+ * bubblewrap backend. `runner: shell` sandboxes each command and keeps Pizza
+ * in this process. `runner: session` moves Worker Pizza into a long-lived
+ * child. Router and Watchdog stay in-process either way.
  */
 export class BwrapBackend implements ExecutionBackend {
   readonly id = "bwrap";
@@ -78,6 +86,8 @@ export class BwrapBackend implements ExecutionBackend {
   private readonly taskDirs = new Map<string, string>();
   private readonly systemdScopes = new Map<string, Set<string>>();
   private readonly scopes = new Map<string, Set<AbortController>>();
+  private readonly workers = new Map<string, WorkerSession>();
+  private proxy?: ModelProxy;
   private scopeSeq = 0;
   private readonly executor: ShellExecutor = {
     exec: (request) => this.execute(request),
@@ -112,24 +122,74 @@ export class BwrapBackend implements ExecutionBackend {
   }
 
   facadeFactory(): FacadeFactory {
-    if (this.options.runner !== "shell") {
-      return async () => {
-        throw new BackendSelectionError({
-          id: this.id,
-          available: false,
-          reasons: [
-            "runner session is not implemented and will not fall back to inprocess",
-          ],
-        });
-      };
-    }
     if (!this.facadeDeps) {
       throw new Error("bwrap backend is missing session dependencies");
     }
-    return createPizzaFacadeFactory({
+    const hostFactory = createPizzaFacadeFactory({
       ...this.facadeDeps,
       shell: this.shell(),
     });
+    return async (input) => {
+      if (sessionStaysInProcess(input.session.owner, this.options.runner)) {
+        return hostFactory(input);
+      }
+      return this.openWorker(input);
+    };
+  }
+
+  private async openWorker(input: {
+    session: Parameters<FacadeFactory>[0]["session"];
+    cwd?: string;
+    systemPrompt?: string;
+    model?: string;
+  }) {
+    if (!this.facadeDeps) {
+      throw new Error("bwrap backend is missing session dependencies");
+    }
+    if (this.lastReport && !this.lastReport.available) {
+      throw new BackendSelectionError(this.lastReport);
+    }
+    const proxy = await this.ensureProxy();
+    const taskId = input.session.owner;
+    const existing = this.workers.get(taskId);
+    if (existing?.alive()) return existing.handle;
+    const worker = new WorkerSession({
+      session: input.session,
+      cwd: input.cwd,
+      systemPrompt: input.systemPrompt,
+      modelName: input.model,
+      deps: this.facadeDeps,
+      bwrapPath: this.options.path,
+      helloTimeoutMs: this.options.helloTimeoutMs ?? 10_000,
+      abortGraceMs: this.options.abortGraceMs ?? 2_000,
+      runtime: this.runtime,
+      ensurePlacement: (id) => this.ensurePlacement(id),
+      onTaskCgroup: (id, dir) => {
+        this.taskDirs.set(id, dir);
+      },
+      proxy,
+      recordScope: (scope) => {
+        const scopes = this.systemdScopes.get(taskId) ?? new Set<string>();
+        scopes.add(scope);
+        this.systemdScopes.set(taskId, scopes);
+      },
+      killScopeUnit: (scope) => this.killSystemdScope(scope),
+    });
+    this.workers.set(taskId, worker);
+    try {
+      await worker.start();
+    } catch (error) {
+      this.workers.delete(taskId);
+      throw error;
+    }
+    return worker.handle;
+  }
+
+  private async ensureProxy(): Promise<ModelProxy> {
+    if (this.proxy) return this.proxy;
+    if (!this.facadeDeps) throw new Error("bwrap backend is missing session dependencies");
+    this.proxy = await ModelProxy.start(join(this.facadeDeps.paths.root, "run", "proxy-tls"));
+    return this.proxy;
   }
 
   /** Resident task cgroup, once a command has created it. Null when cgroup is off. */
@@ -138,6 +198,8 @@ export class BwrapBackend implements ExecutionBackend {
   }
 
   async killScope(taskId: string, reason: string): Promise<void> {
+    const worker = this.workers.get(taskId);
+    if (worker) await worker.shutdown(reason);
     const dir = this.taskDirs.get(taskId);
     if (dir) killCgroup(dir);
     for (const scope of this.systemdScopes.get(taskId) ?? []) {
@@ -154,8 +216,13 @@ export class BwrapBackend implements ExecutionBackend {
       ...this.scopes.keys(),
       ...this.taskDirs.keys(),
       ...this.systemdScopes.keys(),
+      ...this.workers.keys(),
     ]);
     for (const taskId of taskIds) await this.killScope(taskId, "close");
+    for (const worker of this.workers.values()) await worker.handle.close();
+    this.workers.clear();
+    if (this.proxy) await this.proxy.close();
+    this.proxy = undefined;
     for (const dir of this.taskDirs.values()) {
       try {
         rmdirSync(dir);
@@ -169,15 +236,6 @@ export class BwrapBackend implements ExecutionBackend {
   private async execute(request: ShellExecRequest): Promise<ShellExecResult> {
     if (this.lastReport && !this.lastReport.available) {
       throw new BackendSelectionError(this.lastReport);
-    }
-    if (this.options.runner !== "shell") {
-      throw new BackendSelectionError({
-        id: this.id,
-        available: false,
-        reasons: [
-          "runner session is not implemented and will not fall back to inprocess",
-        ],
-      });
     }
     const scope = this.track(request.taskId);
     const signal = linkSignal(request.signal, scope.signal);
@@ -377,6 +435,14 @@ export class BwrapBackend implements ExecutionBackend {
     group.delete(controller);
     if (group.size === 0) this.scopes.delete(taskId);
   }
+}
+
+/** Router and Watchdog stay in this process. Only a Worker uses the session child. */
+export function sessionStaysInProcess(
+  owner: string,
+  runner: "shell" | "session",
+): boolean {
+  return runner !== "session" || owner === "router" || owner === "watchdog";
 }
 
 function linkSignal(
