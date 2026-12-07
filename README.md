@@ -22,7 +22,7 @@ opensuperagent init
 opensuperagent serve
 ```
 
-打开 [http://127.0.0.1:7420](http://127.0.0.1:7420)，在 **系统设置 → 模型与 Provider** 中添加服务、API Key 和模型，并配置 Router 与 Worker 的模型路由，即可提交第一个任务。
+打开 [http://127.0.0.1:7420](http://127.0.0.1:7420)，在侧栏 **模型服务**（系统设置里的「模型与 Provider」是同一套配置）添加服务、API Key 和模型，并配置 Router 与 Worker 的模型路由，即可提交第一个任务。
 
 
 ## 按你的方式扩展

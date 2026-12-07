@@ -1,6 +1,16 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { statSync, readFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { loadLlmConfig } from "../src/llm/index.js";
 import { SettingsStore } from "../src/settings/store.js";
 import { temporaryApp, httpServer, jsonBody } from "./helpers/harness.js";
 
@@ -124,10 +134,15 @@ describe("runtime model configuration", () => {
         (await request("/api/settings/routing", routing)).status,
         200,
       );
+      const blocked = await request(
+        "/api/settings/providers/local",
+        undefined,
+        "DELETE",
+      );
+      assert.equal(blocked.status, 409);
       assert.equal(
-        (await request("/api/settings/providers/local", undefined, "DELETE"))
-          .status,
-        409,
+        ((await blocked.json()) as { error: string }).error,
+        "Provider is in use by a model route",
       );
       const reloaded = new SettingsStore(h.dir);
       assert.equal(
@@ -248,6 +263,170 @@ describe("runtime model configuration", () => {
     } finally {
       await h.close();
       await remote.close();
+    }
+  });
+
+  it("migrates llm.json into runtime secrets once and keeps the key out of snapshots", () => {
+    const dir = mkdtempSync(join(tmpdir(), "osa-providers-"));
+    try {
+      mkdirSync(join(dir, "secrets"), { recursive: true, mode: 0o700 });
+      const legacyFile = join(dir, "secrets", "llm.json");
+      writeFileSync(
+        legacyFile,
+        JSON.stringify({
+          provider: "deepseek",
+          baseUrl: "https://api.deepseek.com",
+          api_key: "legacy-secret-key",
+          routerModel: "deepseek-chat",
+          workerModel: "deepseek-reasoner",
+          maxTokens: 4096,
+        }),
+      );
+      const legacy = loadLlmConfig(dir, dir);
+      assert.ok(legacy);
+      const store = new SettingsStore(dir, legacy);
+      const snapshot = JSON.stringify(store.snapshot());
+      assert.equal(snapshot.includes("legacy-secret-key"), false);
+      assert.equal(store.provider("deepseek").apiKey, "legacy-secret-key");
+      assert.deepEqual(store.provider("deepseek").models, [
+        "deepseek-chat",
+        "deepseek-reasoner",
+      ]);
+      assert.equal(store.resolve("router").routerModel, "deepseek-chat");
+      assert.equal(store.resolve("worker").workerModel, "deepseek-reasoner");
+      assert.equal(statSync(store.file).mode & 0o777, 0o600);
+      assert.equal(statSync(join(dir, "secrets")).mode & 0o777, 0o700);
+      assert.equal(
+        readFileSync(store.file, "utf8").includes("legacy-secret-key"),
+        true,
+      );
+      writeFileSync(
+        legacyFile,
+        JSON.stringify({
+          provider: "deepseek",
+          baseUrl: "https://api.deepseek.com",
+          apiKey: "rotated-secret-key",
+          routerModel: "other-model",
+          workerModel: "other-worker",
+        }),
+      );
+      const again = new SettingsStore(dir, loadLlmConfig(dir, dir));
+      assert.equal(again.provider("deepseek").apiKey, "legacy-secret-key");
+      assert.equal(again.resolve("router").routerModel, "deepseek-chat");
+      const view = JSON.stringify(again.snapshot());
+      assert.equal(view.includes("legacy-secret-key"), false);
+      assert.equal(view.includes("rotated-secret-key"), false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("stores several providers, attaches models, and does not return API keys", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "osa-multi-provider-"));
+    try {
+      const store = new SettingsStore(dir);
+      store.saveProvider({
+        id: "alpha",
+        name: "Alpha",
+        protocol: "openai-compatible",
+        baseUrl: "http://127.0.0.1:9/v1",
+        apiKey: "alpha-secret-key",
+        models: ["alpha-small"],
+        maxTokens: 512,
+      });
+      store.saveProvider({
+        id: "beta",
+        name: "Beta",
+        protocol: "anthropic",
+        baseUrl: "https://api.anthropic.com/v1",
+        apiKey: "beta-secret-key",
+        models: ["beta-large"],
+      });
+      store.saveProvider({
+        id: "alpha",
+        name: "Alpha updated",
+        protocol: "openai-compatible",
+        baseUrl: "http://127.0.0.1:9/v1",
+        apiKey: "",
+        models: ["alpha-small", "alpha-large"],
+        maxTokens: 512,
+      });
+      assert.equal(store.provider("alpha").apiKey, "alpha-secret-key");
+      assert.equal(store.provider("alpha").name, "Alpha updated");
+      assert.deepEqual(store.provider("alpha").models, [
+        "alpha-small",
+        "alpha-large",
+      ]);
+      store.saveRouting({
+        router: { providerId: "alpha", model: "alpha-small" },
+        worker: { providerId: "beta", model: "beta-large" },
+        profiles: {
+          "worker-strong": { providerId: "alpha", model: "alpha-large" },
+        },
+      });
+      assert.equal(
+        store.resolve("worker", "worker-strong").apiKey,
+        "alpha-secret-key",
+      );
+      assert.equal(store.resolve("worker").provider, "beta");
+      assert.throws(() => store.removeProvider("beta"), /in use/);
+      const parsed = store.snapshot();
+      assert.equal(parsed.providers.length, 2);
+      for (const provider of parsed.providers) {
+        assert.equal("apiKey" in provider, false);
+        assert.equal(provider.apiKeyConfigured, true);
+      }
+      assert.equal(
+        JSON.stringify(parsed).includes("alpha-secret-key"),
+        false,
+      );
+      assert.equal(JSON.stringify(parsed).includes("beta-secret-key"), false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+
+    const h = temporaryApp();
+    await h.api.start();
+    const secret = "request-secret-should-not-echo";
+    try {
+      const denied = await fetch(h.api.url + "/api/settings/providers", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: "local",
+          name: "Local",
+          protocol: "openai-compatible",
+          baseUrl: "not-a-url",
+          apiKey: secret,
+          models: ["m"],
+        }),
+      });
+      const deniedText = await denied.text();
+      assert.equal(denied.status, 400);
+      assert.equal(deniedText.includes(secret), false);
+      const saved = await fetch(h.api.url + "/api/settings/providers", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: "local",
+          name: "Local",
+          protocol: "openai-compatible",
+          baseUrl: "http://127.0.0.1:9/v1",
+          apiKey: secret,
+          models: ["m1", "m2"],
+        }),
+      });
+      const body = await saved.text();
+      assert.equal(saved.status, 200);
+      assert.equal(body.includes(secret), false);
+      assert.equal(body.includes('"models":["m1","m2"]'), true);
+      const listed = await fetch(h.api.url + "/api/settings");
+      const listedText = await listed.text();
+      assert.equal(listed.status, 200);
+      assert.equal(listedText.includes(secret), false);
+      assert.equal(h.app.settings.provider("local").apiKey, secret);
+    } finally {
+      await h.close();
     }
   });
 });

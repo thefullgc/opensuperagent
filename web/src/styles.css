@@ -2685,10 +2685,15 @@ dd {
   border-color: #ecd2c1;
   color: #a36949;
 }
+.provider-list > button > span {
+  min-width: 0;
+  flex: 1;
+}
 .provider-list strong {
   font-size: 12px;
   font-weight: 550;
   display: block;
+  overflow-wrap: anywhere;
 }
 .provider-list small {
   font-size: 9px;
@@ -2698,6 +2703,64 @@ dd {
 }
 .provider-list > button > svg:last-child {
   margin-left: auto;
+}
+.provider-model-names {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.attached-models-field {
+  display: grid;
+  gap: 8px;
+  font-size: 11px;
+  color: #6d7b61;
+}
+.attached-models-field > .muted,
+.attached-models-field > small {
+  font-size: 10px;
+  color: #76836a;
+  line-height: 1.7;
+}
+.attached-models {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.attached-models li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  border: 1px solid #e4ebd9;
+  background: #fbfcf8;
+  border-radius: 6px;
+  padding: 6px 8px 6px 12px;
+}
+.attached-models code {
+  font-size: 12px;
+  color: #3b4935;
+  overflow-wrap: anywhere;
+}
+.model-usage {
+  font-size: 9px;
+  color: #8a6848;
+  background: #f7eee6;
+  border-radius: 4px;
+  padding: 2px 6px;
+  white-space: nowrap;
+}
+.attached-models li > button {
+  margin-left: auto;
+}
+.attach-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.attach-row > input {
+  flex: 1;
+  min-width: 0;
 }
 .provider-list > .muted {
   padding: 10px;
@@ -2958,8 +3021,18 @@ dd {
   .provider-test {
     flex-wrap: wrap;
   }
-  .provider-test > input {
+  .provider-test > input,
+  .attach-row {
     flex-basis: 100%;
+  }
+  .attach-row {
+    flex-wrap: wrap;
+  }
+  .attach-row > input {
+    flex-basis: 100%;
+  }
+  .provider-model-names {
+    max-width: none;
   }
   .settings-explainer {
     align-items: start;

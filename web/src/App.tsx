@@ -62,6 +62,11 @@ const SystemPage = lazy(() =>
     default: module.SystemPage,
   })),
 );
+const ProvidersPage = lazy(() =>
+  import("./pages/ProvidersPage").then((module) => ({
+    default: module.ProvidersPage,
+  })),
+);
 const RouterPage = lazy(() =>
   import("./pages/RouterPage").then((module) => ({ default: module.RouterPage })),
 );
@@ -84,6 +89,7 @@ type Page =
   | "workers"
   | "skills"
   | "connections"
+  | "providers"
   | "system";
 const pages: {
   id: Page;
@@ -125,6 +131,12 @@ const pages: {
     id: "connections",
     label: "nav.connections",
     icon: PlugsConnectedIcon,
+    group: "nav.groupCapabilities",
+  },
+  {
+    id: "providers",
+    label: "nav.providers",
+    icon: CpuIcon,
     group: "nav.groupCapabilities",
   },
 ];
@@ -257,7 +269,8 @@ export default function App() {
       setBusy(false);
     }
   }
-  const title = tr(pages.find((p) => p.id === page)?.label ?? "nav.system");
+  const currentNav = pages.find((p) => p.id === page);
+  const title = tr(currentNav?.label ?? "nav.system");
   return (
     <div className="app-shell">
       <a className="skip-link" href="#main">
@@ -343,7 +356,7 @@ export default function App() {
             >
               <ListIcon />
             </Button>
-            <span>{tr("nav.groupWorkspace")}</span>
+            <span>{tr(currentNav?.group ?? "nav.groupWorkspace")}</span>
             <CaretRightIcon size={12} />
             <b>{title}</b>
           </div>
@@ -651,6 +664,15 @@ export default function App() {
                   onSelect={setSelection}
                   onTask={openTask}
                 />
+              )}
+              {page === "providers" && (
+                <Suspense
+                  fallback={
+                    <div className="loading-state">{tr("shell.loading")}</div>
+                  }
+                >
+                  <ProvidersPage data={data} />
+                </Suspense>
               )}
               {page === "system" && (
                 <Suspense

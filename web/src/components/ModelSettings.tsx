@@ -9,6 +9,7 @@ import {
   FloppyDiskIcon,
   TrashIcon,
   KeyIcon,
+  XIcon,
 } from "@phosphor-icons/react";
 import {
   api,
@@ -18,6 +19,13 @@ import {
   type ModelSelection,
 } from "../api";
 import { Button } from "./ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "./ui/dialog";
 type Props = {
   settings: RuntimeSettings;
   profiles: string[];
@@ -26,6 +34,11 @@ type Props = {
 export function ModelSettings({ settings, profiles, onSaved }: Props) {
   useLocale();
   const [selected, setSelected] = useState(settings.providers[0]?.id ?? "new");
+  const [savedNotice, setSavedNotice] = useState<string | null>(null);
+  const choose = (id: string) => {
+    setSavedNotice(null);
+    setSelected(id);
+  };
   return (
     <div className="model-settings">
       <div className="settings-explainer">
@@ -37,13 +50,13 @@ export function ModelSettings({ settings, profiles, onSaved }: Props) {
       <section className="panel provider-section">
         <div className="section-title">
           <div>
-            <h2>LLM Providers</h2>
+            <h2>{tr("model.sectionTitle")}</h2>
             <span>
               {settings.providers.length}
               {" "}{tr("model.countProviders")}
             </span>
           </div>
-          <Button variant="outline" onClick={() => setSelected("new")}>
+          <Button variant="outline" onClick={() => choose("new")}>
             <PlusIcon />
             {tr("model.addProvider")}{" "}
           </Button>
@@ -54,7 +67,7 @@ export function ModelSettings({ settings, profiles, onSaved }: Props) {
               <button
                 className={selected === p.id ? "active" : ""}
                 key={p.id}
-                onClick={() => setSelected(p.id)}
+                onClick={() => choose(p.id)}
               >
                 <CpuIcon size={19} />
                 <span>
@@ -63,6 +76,16 @@ export function ModelSettings({ settings, profiles, onSaved }: Props) {
                     {p.protocol === "anthropic"
                       ? "Anthropic Messages"
                       : "OpenAI Compatible"}
+                    {" · "}
+                    {tr("model.attachedCount", { v0: p.models.length })}
+                  </small>
+                  <small
+                    className="provider-model-names"
+                    title={p.models.join(", ")}
+                  >
+                    {p.models.length
+                      ? p.models.join(" · ")
+                      : tr("model.noModels")}
                   </small>
                 </span>
                 {p.apiKeyConfigured && <KeyIcon size={13} />}
@@ -77,8 +100,11 @@ export function ModelSettings({ settings, profiles, onSaved }: Props) {
           <ProviderEditor
             key={selected}
             provider={settings.providers.find((p) => p.id === selected)}
-            onSaved={(s, id) => {
+            routing={settings.routing}
+            initialNotice={savedNotice}
+            onSaved={(s, id, notice) => {
               onSaved(s);
+              setSavedNotice(notice ?? null);
               setSelected(id);
             }}
           />
@@ -119,12 +145,38 @@ const presets = [
     protocol: "openai-compatible",
   },
 ] as const;
+function providerSelections(routing: ModelRouting, providerId: string) {
+  return [routing.router, routing.worker, ...Object.values(routing.profiles)].filter(
+    (selection): selection is ModelSelection =>
+      !!selection && selection.providerId === providerId,
+  );
+}
+function usagesFor(
+  routing: ModelRouting,
+  providerId: string,
+  model: string,
+): string[] {
+  const labels: string[] = [];
+  if (routing.router?.providerId === providerId && routing.router.model === model)
+    labels.push(tr("model.usageRouter"));
+  if (routing.worker?.providerId === providerId && routing.worker.model === model)
+    labels.push(tr("model.usageWorker"));
+  for (const [profile, selection] of Object.entries(routing.profiles)) {
+    if (selection.providerId === providerId && selection.model === model)
+      labels.push(profile);
+  }
+  return labels;
+}
 function ProviderEditor({
   provider,
+  routing,
+  initialNotice,
   onSaved,
 }: {
   provider?: ProviderConfig;
-  onSaved: (s: RuntimeSettings, id: string) => void;
+  routing: ModelRouting;
+  initialNotice?: string | null;
+  onSaved: (s: RuntimeSettings, id: string, notice?: string) => void;
 }) {
   useLocale();
   const [draft, setDraft] = useState(() => ({
@@ -133,16 +185,43 @@ function ProviderEditor({
     protocol: provider?.protocol ?? "openai-compatible",
     baseUrl: provider?.baseUrl ?? "",
     apiKey: "",
-    models: provider?.models.join("\n") ?? "",
+    models: provider?.models ?? [],
     maxTokens: provider?.maxTokens ?? 8192,
   }));
+  const [pendingModel, setPendingModel] = useState("");
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const [savedId, setSavedId] = useState(provider?.id ?? "");
   const [testModel, setTestModel] = useState(provider?.models[0] ?? "");
   const [busy, setBusy] = useState("");
   const [notice, setNotice] = useState<{
     text: string;
     error?: boolean;
-  } | null>(null);
+  } | null>(initialNotice ? { text: initialNotice } : null);
+  const missingRoutes = provider
+    ? [
+        ...new Set(
+          providerSelections(routing, provider.id).map((selection) => selection.model),
+        ),
+      ].filter((model) => !draft.models.includes(model))
+    : [];
+  function attachModel() {
+    const incoming = pendingModel
+      .split(/[\n,]/)
+      .map((item) => item.trim())
+      .filter(Boolean);
+    if (!incoming.length) return;
+    const novel = incoming.filter((model) => !draft.models.includes(model));
+    if (!novel.length) {
+      setNotice({ text: tr("model.alreadyAttached"), error: true });
+      return;
+    }
+    setDraft((current) => ({
+      ...current,
+      models: [...current.models, ...novel],
+    }));
+    setPendingModel("");
+    setNotice(null);
+  }
   const patch = (key: string, value: string | number) =>
     setDraft((d) => ({ ...d, [key]: value }));
   async function action(kind: string, e?: FormEvent) {
@@ -151,22 +230,27 @@ function ProviderEditor({
     setNotice(null);
     try {
       if (kind === "save") {
+        if (!/^[A-Za-z0-9_-]{1,60}$/.test(draft.id)) {
+          setNotice({ text: tr("model.idInvalid"), error: true });
+          return;
+        }
         const s = await api.saveProvider({
           ...draft,
           protocol: draft.protocol as ProviderConfig["protocol"],
-          models: draft.models
-            .split(/[\n,]/)
-            .map((x) => x.trim())
-            .filter(Boolean),
+          models: draft.models,
         });
         setDraft((d) => ({ ...d, apiKey: "" }));
         setSavedId(draft.id);
-        onSaved(s, draft.id);
-        setNotice({ text: tr("model.saved") });
+        const savedText = tr("model.saved");
+        onSaved(s, draft.id, savedText);
+        setNotice({ text: savedText });
       }
       if (kind === "models") {
         const r = await api.providerModels(savedId);
-        setDraft((d) => ({ ...d, models: r.models.join("\n") }));
+        setDraft((d) => ({
+          ...d,
+          models: [...new Set([...d.models, ...r.models])],
+        }));
         if (!testModel) setTestModel(r.models[0] ?? "");
         setNotice({
           text: tr("model.modelsFound", {
@@ -185,9 +269,11 @@ function ProviderEditor({
       }
       if (kind === "delete") {
         const s = await api.deleteProvider(savedId);
+        setConfirmDelete(false);
         onSaved(s, s.providers[0]?.id ?? "new");
       }
     } catch (e) {
+      if (kind === "delete") setConfirmDelete(false);
       setNotice({
         text: e instanceof Error ? e.message : String(e),
         error: true,
@@ -253,7 +339,6 @@ function ProviderEditor({
             onChange={(e) => patch("id", e.target.value)}
             required
             readOnly={!!provider}
-            pattern="[a-zA-Z0-9_-]+"
           />
         </label>
       </div>
@@ -309,18 +394,70 @@ function ProviderEditor({
               ? tr("model.apiKeyKeep")
               : tr("model.apiKeyPlaceholder")
           }
+          title={
+            provider?.apiKeyConfigured
+              ? tr("model.apiKeyKeep")
+              : tr("model.apiKeyPlaceholder")
+          }
         />
       </label>
-      <label>
-        {tr("model.modelId")}{" "}
-        <textarea
-          aria-label={tr("model.modelList")}
-          value={draft.models}
-          onChange={(e) => patch("models", e.target.value)}
-          placeholder={tr("model.modelListPlaceholder")}
-          rows={3}
-        />
-      </label>
+      <div className="attached-models-field">
+        <span>{tr("model.modelList")}</span>
+        {draft.models.length === 0 ? (
+          <p className="muted">{tr("model.emptyAttached")}</p>
+        ) : (
+          <ul className="attached-models" aria-label={tr("model.modelList")}>
+            {draft.models.map((model) => (
+              <li key={model}>
+                <code>{model}</code>
+                {provider &&
+                  usagesFor(routing, provider.id, model).map((label) => (
+                    <span className="model-usage" key={label}>
+                      {label}
+                    </span>
+                  ))}
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label={tr("model.removeModel", { v0: model })}
+                  onClick={() =>
+                    setDraft((current) => ({
+                      ...current,
+                      models: current.models.filter((item) => item !== model),
+                    }))
+                  }
+                >
+                  <XIcon />
+                </Button>
+              </li>
+            ))}
+          </ul>
+        )}
+        {missingRoutes.length > 0 && (
+          <small>
+            {tr("model.stillRouted", { v0: missingRoutes.join(", ") })}
+          </small>
+        )}
+        <div className="attach-row">
+          <input
+            aria-label={tr("model.attachPlaceholder")}
+            placeholder={tr("model.attachPlaceholder")}
+            value={pendingModel}
+            onChange={(e) => setPendingModel(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                attachModel();
+              }
+            }}
+          />
+          <Button type="button" variant="outline" onClick={attachModel}>
+            <PlusIcon />
+            {tr("model.attach")}
+          </Button>
+        </div>
+      </div>
       <div className="form-action-row">
         <Button type="submit" disabled={!!busy}>
           <FloppyDiskIcon />
@@ -341,13 +478,40 @@ function ProviderEditor({
             variant="ghost"
             className="danger-button"
             disabled={!!busy}
-            onClick={() => void action("delete")}
+            onClick={() => setConfirmDelete(true)}
             aria-label={tr("model.delete")}
           >
             <TrashIcon />
           </Button>
         )}
       </div>
+      <Dialog open={confirmDelete} onOpenChange={setConfirmDelete}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{tr("model.deleteTitle")}</DialogTitle>
+            <DialogDescription>
+              {tr("model.deleteBody", { v0: draft.name || draft.id })}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="dialog-actions">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setConfirmDelete(false)}
+            >
+              {tr("shell.cancel")}
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              disabled={!!busy}
+              onClick={() => void action("delete")}
+            >
+              {tr("model.delete")}
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
       <div className="provider-test">
         <input
           aria-label={tr("model.testModelId")}

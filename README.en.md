@@ -20,7 +20,7 @@ opensuperagent init
 opensuperagent serve
 ```
 
-Open [http://127.0.0.1:7420](http://127.0.0.1:7420). Under **System settings → Models and Provider**, add a provider, API key, and model, then configure Router and Worker routes. Submit your first task from the console.
+Open [http://127.0.0.1:7420](http://127.0.0.1:7420). On **Providers** in the sidebar (the same configuration as System settings → Models and Provider), add a provider, API key, and model, then configure Router and Worker routes. Submit your first task from the console.
 
 ## Make it yours
 

@@ -488,12 +488,15 @@ export class ApiServer {
           : err instanceof ZodError || err instanceof SyntaxError
             ? 400
             : 500;
-      const message =
+      const raw =
         err instanceof ZodError
           ? err.issues
               .map((i) => `${i.path.join(".")}: ${i.message}`)
               .join("; ")
-          : this.app.settings.redact(String(err));
+          : err instanceof Error
+            ? err.message
+            : String(err);
+      const message = this.app.settings.redact(raw);
       if (status >= 500) console.error("[api]", message);
       if (!res.headersSent) json(res, status, { error: message });
     }

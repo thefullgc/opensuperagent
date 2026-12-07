@@ -119,10 +119,12 @@ export class SettingsStore {
   readonly file: string;
   constructor(dataRoot: string, legacy: LlmConfig | null = null) {
     this.file = join(dataRoot, "secrets", "runtime.json");
-    this.state = existsSync(this.file)
+    const existed = existsSync(this.file);
+    this.state = existed
       ? Schema.parse(JSON.parse(readFileSync(this.file, "utf8")))
       : Schema.parse({});
-    if (!existsSync(this.file) && legacy) {
+    // One-time import. After runtime.json exists, a later llm.json edit is ignored.
+    if (!existed && legacy) {
       const provider = ProviderSchema.parse({
         id: legacy.provider.replace(/[^a-zA-Z0-9_-]/g, "-") || "legacy",
         name: legacy.provider,
@@ -132,14 +134,15 @@ export class SettingsStore {
         models: [...new Set([legacy.routerModel, legacy.workerModel])],
         maxTokens: legacy.maxTokens,
       });
-      this.state.providers = [provider];
-      this.state.routing = {
+      const next = structuredClone(this.state);
+      next.providers = [provider];
+      next.routing = {
         router: { providerId: provider.id, model: legacy.routerModel },
         worker: { providerId: provider.id, model: legacy.workerModel },
         profiles: {},
       };
-    }
-    if (existsSync(this.file)) chmodSync(this.file, 0o600);
+      this.commit(next);
+    } else if (existed) chmodSync(this.file, 0o600);
   }
   get adapters(): AdaptersConfig {
     return structuredClone(this.state.adapters);
