@@ -3,6 +3,7 @@ import { buildRouterSystemPrompt } from "../router/prompts.js";
 import type { Store } from "../storage/index.js";
 import type { ModelSelection, WorkerDefinitionSpec } from "../types.js";
 import { buildWorkerPrompt } from "../worker/loop.js";
+import { readProjectContext } from "../worker/project-context.js";
 import { buildWatchdogSystemPrompt } from "../watchdog/index.js";
 import type { AgentParameters, AgentStore } from "./store.js";
 
@@ -83,6 +84,7 @@ export class AgentRuntime {
       systemPrompt: buildWorkerPrompt(
         task.definition.systemPrompt,
         task.definition.skills,
+        readProjectContext(task.workspacePath),
       ),
       selection: task.definition.modelSelection ?? null,
     };

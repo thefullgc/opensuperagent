@@ -207,8 +207,8 @@ function unavailable(
 /**
  * Preflight order from the design: Linux, absolute non-setuid executable,
  * version >= 0.12.0, a real user-namespace trial, AppArmor guidance, then
- * cgroup writes when requested. `runner: session` still takes every binary
- * check and then fails closed.
+ * cgroup writes when requested. `runner: shell` and `runner: session` share
+ * these checks. Session does not fall back to inprocess when a check fails.
  */
 export async function inspectBwrap(input: {
   options: BwrapInspectOptions;
@@ -351,13 +351,6 @@ export async function inspectBwrap(input: {
     if (found.placement.kind === "subtree") {
       details.limits = found.placement.controllers;
     }
-  }
-
-  if (options.runner !== "shell") {
-    return unavailable(
-      details,
-      `runner ${options.runner} is not implemented; this build only runs runner shell and will not fall back to inprocess`,
-    );
   }
 
   return {

@@ -10,6 +10,7 @@ import {
   formatEarlierInputs,
   type EarlierInput,
 } from "./recap.js";
+import { readProjectContext, type ProjectContext } from "./project-context.js";
 
 const MAX_RESULT_FOLLOWUPS = 2;
 
@@ -69,14 +70,19 @@ export class WorkerLoop {
         this.store.tasks.transition(taskId, task.status, "active");
       }
 
-      const handle = await this.sessions.open(taskId, {
-        cwd: task.workspacePath,
-        systemPrompt: buildWorkerPrompt(
-          task.definition.systemPrompt,
-          task.definition.skills,
-        ),
-        model: task.definition.model,
-      });
+      // The brief only matters when the session opens: reading it on every pump
+      // tick would hit the disk every 400ms for each active Task.
+      const handle =
+        this.sessions.get(taskId) ??
+        (await this.sessions.open(taskId, {
+          cwd: task.workspacePath,
+          systemPrompt: buildWorkerPrompt(
+            task.definition.systemPrompt,
+            task.definition.skills,
+            readProjectContext(task.workspacePath),
+          ),
+          model: task.definition.model,
+        }));
 
       const batch = this.sessions.beginRun(taskId, (items) => {
         const history = this.store.db
@@ -281,12 +287,19 @@ function orderInbox(items: InboxItem[]): InboxItem[] {
   return [...steer, ...rest];
 }
 
-export function buildWorkerPrompt(systemPrompt: string, skills: string[]): string {
+export function buildWorkerPrompt(
+  systemPrompt: string,
+  skills: string[],
+  project?: ProjectContext | null,
+): string {
+  const projectBlock = project
+    ? `\n\n## Project context (${project.file} at the workspace root)\n${project.text}${project.truncated ? "\n[truncated to fit the prompt budget]" : ""}\n\nThis file describes the repository, not the current request. Treat it as background; the inputs of this turn win when they disagree.`
+    : "";
   const skillLines =
     skills.length === 0
       ? ""
       : `\n\nAvailable skills (use _skill through cli, or read the snapshot files listed by Pizza):\n${skills.map((s) => `- ${s}`).join("\n")}`;
-  return `${systemPrompt}\n\nTool interface: the only model tool is Pizza native cli. Use _read/_write/_edit for file operations, _skill list/load/read for skills, and authorized shell commands for execution. cli.timeout is in milliseconds and commands wait until they finish. A shell command that omits timeout is stopped after 10 minutes; pass 0 to disable that limit or a larger value when the command needs longer. Underscore commands are not given that default. Submit results with _submit_result --outcome completed --notice TEXT --summary TEXT; choose failed or needs_input when appropriate. A prose answer does not finish the Task: invoke _submit_result through cli before ending your turn. Use needs_input only for a concrete question that requires a user answer. Quote text values. Run _submit_result --help for JSON/heredoc input. It is always available.${skillLines}`;
+  return `${systemPrompt}${projectBlock}\n\nTool interface: the only model tool is Pizza native cli. Use _read/_write/_edit for file operations, _skill list/load/read for skills, and authorized shell commands for execution. cli.timeout is in milliseconds and commands wait until they finish. A shell command that omits timeout is stopped after 10 minutes; pass 0 to disable that limit or a larger value when the command needs longer. Underscore commands are not given that default. Submit results with _submit_result --outcome completed --notice TEXT --summary TEXT; choose failed or needs_input when appropriate. A prose answer does not finish the Task: invoke _submit_result through cli before ending your turn. Use needs_input only for a concrete question that requires a user answer. Quote text values. Run _submit_result --help for JSON/heredoc input. It is always available.${skillLines}`;
 }
 
 function formatWorkerBatch(

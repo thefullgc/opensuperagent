@@ -51,7 +51,13 @@ function parseResult(args: string[], heredoc?: string): Record<string, unknown> 
 
 /** A fixed task command dispatched by Pizza's native CLI before shell fallback. */
 export function submitResultCommand(input: {
-  controls: WorkerControls;
+  controls: {
+    submitResult: (
+      args: Parameters<WorkerControls["submitResult"]>[0],
+    ) =>
+      | ReturnType<WorkerControls["submitResult"]>
+      | Promise<ReturnType<WorkerControls["submitResult"]>>;
+  };
   taskId: string;
   sessionId: string;
   runId: () => string;
@@ -69,7 +75,7 @@ export function submitResultCommand(input: {
     async execute(toolCallId, params, signal) {
       signal?.throwIfAborted();
       const args = validateResult(params);
-      const result = input.controls.submitResult({
+      const result = await Promise.resolve(input.controls.submitResult({
         taskId: input.taskId,
         sessionId: input.sessionId,
         runId: input.runId(),
@@ -78,7 +84,7 @@ export function submitResultCommand(input: {
         notice: args.notice as string,
         summary: args.summary as string,
         artifacts: args.artifacts as string[] | undefined,
-      });
+      }));
       return {
         details: { result },
         content: [{ type: "text", text: JSON.stringify(result) }],

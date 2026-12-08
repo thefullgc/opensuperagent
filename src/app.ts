@@ -182,8 +182,8 @@ export class App {
       routerSystemPrompt: () => this.agentRuntime.routerPrompt(),
       redact: (message: string) => this.settings.redact(message),
     };
-    // Phase 1 bwrap still builds Pizza facades in this process and sandboxes
-    // only shell(). Phase 2 session facades are not implemented.
+    // Shell runner keeps every Pizza facade in this process. Session runner
+    // moves Worker facades into bwrap; Router and Watchdog stay in-process.
     if (this.backend instanceof InProcessBackend) {
       this.backend.bindFacadeDeps(facadeDeps);
     } else if (this.backend instanceof BwrapBackend) {

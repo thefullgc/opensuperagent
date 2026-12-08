@@ -29,6 +29,8 @@ execution:
   #   path: /usr/bin/bwrap
   #   min_version: 0.12.0
   #   runner: shell
+  #   # Phase 2 moves only Worker sessions into a long-lived bwrap child:
+  #   # runner: session
   #   cgroup: true
   #   memory_max: 512M
   #   cpu_quota_percent: 50

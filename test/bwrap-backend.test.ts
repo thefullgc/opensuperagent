@@ -178,6 +178,7 @@ it("snapshots bwrap argv for cli and operation", () => {
       assert.equal(argv.includes("--unshare-pid"), true);
       assert.equal(argv.includes("--share-net"), false);
       assert.equal(argv.includes("--not-a-security-boundary"), false);
+      assert.equal(argv.includes("--disable-userns"), false);
       assert.equal(argv.includes("/sys"), false);
       assert.equal(argv.includes("probe-value-not-in-argv"), false);
       assert.equal(
@@ -404,7 +405,7 @@ it("points an AppArmor user-namespace denial at the profile", async () => {
   );
 });
 
-it("accepts 0.12.0 and 0.13.1 and rejects runner session without running a command", async () => {
+it("accepts 0.12.0 and 0.13.1 and keeps runner session off the host shell", async () => {
   for (const version of ["0.12.0", "0.13.1"]) {
     const spawn: SpawnLike = (_file, args) =>
       mockChild(({ stdout, stderr, emit }) => {
@@ -446,17 +447,9 @@ it("accepts 0.12.0 and 0.13.1 and rejects runner session without running a comma
       stat: () => executable,
       spawn,
     });
-    await assert.rejects(
-      () => backend.preflight({ required: true }),
-      (err: unknown) => {
-        assert.ok(err instanceof BackendSelectionError);
-        assert.equal(err.code, "BACKEND_SELECTION");
-        assert.equal(err instanceof SandboxStartError, false);
-        assert.match(err.report.reasons.join("\n"), /session/);
-        assert.match(err.report.reasons.join("\n"), /will not fall back to inprocess/);
-        return true;
-      },
-    );
+    const report = await backend.preflight({ required: true });
+    assert.equal(report.available, true);
+    assert.equal(report.details?.runner, "session");
     await assert.rejects(
       () =>
         backend.shell().exec({
@@ -467,14 +460,21 @@ it("accepts 0.12.0 and 0.13.1 and rejects runner session without running a comma
           onData() {},
         }),
       (err: unknown) => {
-        assert.ok(err instanceof BackendSelectionError);
-        assert.equal(err instanceof SandboxStartError, false);
-        assert.equal(err.code, "BACKEND_SELECTION");
+        assert.ok(err instanceof SandboxStartError);
+        assert.equal(err instanceof BackendSelectionError, false);
+        assert.equal(err.taskId, "task-session");
         return true;
       },
     );
     assert.equal(existsSync(sentinel), false);
-    assert.equal(calls.some((call) => call.includes(command)), false);
+    assert.equal(
+      calls.some((call) => isHostUserShell(call[0] ?? "", call.slice(1), command)),
+      false,
+    );
+    assert.equal(
+      calls.some((call) => call[0] === "/usr/bin/bwrap" && call.includes(command) && call.includes("--clearenv")),
+      true,
+    );
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
