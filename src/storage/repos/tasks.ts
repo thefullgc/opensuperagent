@@ -116,6 +116,21 @@ export class TaskRepo {
     return Number(result.changes) > 0;
   }
 
+  /**
+   * Reopen a finished Task so the next message on its Thread continues the same
+   * work instead of starting a second Task with a rewritten objective. The
+   * previous result is kept until the next submission replaces it.
+   * `cancelled` stays terminal: it records a deliberate stop.
+   */
+  revive(id: string): boolean {
+    const result = this.db
+      .prepare(
+        "UPDATE tasks SET status = 'pending', updated_at = ? WHERE id = ? AND status IN ('completed', 'failed')",
+      )
+      .run(nowIso(), id);
+    return Number(result.changes) > 0;
+  }
+
   complete(
     id: string,
     from: TaskStatus[],

@@ -70,6 +70,11 @@ export class Ingress {
         threadId: input.threadId,
         control: input.control,
       });
+      // A finished Task whose Thread receives a message continues in place, in
+      // the same transaction that queues the input, so two deliveries cannot
+      // both reopen it.
+      if (decision.kind === "task" && decision.revive)
+        this.store.tasks.revive(decision.taskId);
 
       const trigger = this.store.triggers.insert({
         source: input.source,

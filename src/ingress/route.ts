@@ -2,7 +2,13 @@ import type { Store } from "../storage/index.js";
 
 export type RouteDecision =
   | { kind: "control"; action: "stop"; taskId: string }
-  | { kind: "task"; taskId: string; observerTaskIds?: string[] }
+  | {
+      kind: "task";
+      taskId: string;
+      observerTaskIds?: string[];
+      /** The Task already finished; reopen it instead of starting a new one. */
+      revive?: boolean;
+    }
   | { kind: "tasks"; taskIds: string[]; observerTaskIds?: string[] }
   | { kind: "router"; observerTaskIds?: string[] }
   | { kind: "ignore"; reason: string };
@@ -52,6 +58,18 @@ export function decideRoute(
         ...withObservers,
       };
     }
+    // The Thread's last owner may have finished. Continuing in place keeps the
+    // objective, the workspace and the session history that the Router would
+    // otherwise rewrite into a fresh Task.
+    const ownerId = store.threads.get(input.threadId)?.ownerTaskId;
+    const owner = ownerId ? store.tasks.get(ownerId) : null;
+    if (owner && (owner.status === "completed" || owner.status === "failed"))
+      return {
+        kind: "task",
+        taskId: owner.id,
+        revive: true,
+        ...withObservers,
+      };
     return { kind: "router", ...withObservers };
   }
 
