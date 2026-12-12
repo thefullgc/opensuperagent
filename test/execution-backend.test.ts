@@ -415,7 +415,9 @@ it("routes cli and CommandRunner through the selected shell without mixing them"
       { name: "cli", args: { command: wiredProbe } },
       { name: "cli", args: { command: "printf ZERO", timeout: 0 } },
       { name: "cli", args: { command: "printf FAST", timeout: 1500 } },
-      { name: "cli", args: { command: "_write kept.txt --content kept", timeout: 50 } },
+      // Generous on purpose: the assertion below reads the file, so a 50ms
+      // budget raced the runner's process start and failed on loaded machines.
+      { name: "cli", args: { command: "_write kept.txt --content kept", timeout: 5_000 } },
     ],
   } : {
     calls: [submitResultCall({

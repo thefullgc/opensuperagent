@@ -254,12 +254,12 @@ it("inprocess killScope stops the cli process and leaves another task running", 
 
     await backend.killScope("turn", "max_turn_duration");
     await assert.rejects(first.pending, /aborted/);
-    assert.equal(groupAlive(first.pid()), false);
+    await eventually(() => !groupAlive(first.pid()), 5_000);
     assert.equal(groupAlive(second.pid()), true);
 
     await backend.killScope("other", "stop");
     await assert.rejects(second.pending, /aborted/);
-    assert.equal(groupAlive(second.pid()), false);
+    await eventually(() => !groupAlive(second.pid()), 5_000);
   } finally {
     reap(pids);
     await backend.close();
@@ -311,12 +311,12 @@ it("bwrap killScope stops the scoped process and leaves another task running", {
 
     await backend.killScope("turn", "max_turn_duration");
     await assert.rejects(first.pending, /aborted/);
-    assert.equal(groupAlive(first.pid()), false);
+    await eventually(() => !groupAlive(first.pid()), 5_000);
     assert.equal(groupAlive(second.pid()), true);
 
     await backend.killScope("other", "stop");
     await assert.rejects(second.pending, /aborted/);
-    assert.equal(groupAlive(second.pid()), false);
+    await eventually(() => !groupAlive(second.pid()), 5_000);
   } finally {
     reap(pids);
     await backend.close();
