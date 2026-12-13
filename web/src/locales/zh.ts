@@ -431,6 +431,7 @@ export const zh: Record<string, string> = {
   "setup.account.passwordHint": "至少 8 位。忘记密码可用 opensuperagent passwd 命令重置。",
   "setup.account.title": "创建管理员账户",
   "setup.account.username": "用户名",
+  "setup.back": "上一步",
   "setup.channel.body": "控制台之外，还可以从消息渠道接收任务。现在配一个，或稍后到消息接入页配置。",
   "setup.channel.feishu": "飞书",
   "setup.channel.feishuChat": "允许的会话 ID(chat_id，可选)",

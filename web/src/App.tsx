@@ -194,6 +194,13 @@ export default function App() {
 function Shell({ onAuthLost }: { onAuthLost: () => void }) {
   useLocale();
   const settings = useSettings();
+  const [ownerName, setOwnerName] = useState("");
+  useEffect(() => {
+    void api
+      .authMe()
+      .then((me) => setOwnerName(me.owner?.username ?? ""))
+      .catch(() => setOwnerName(""));
+  }, []);
   const [page, setPage] = useState<Page>(initialPage);
   const [data, setData] = useState<Overview | null>(null);
   const [error, setError] = useState("");
@@ -239,7 +246,7 @@ function Shell({ onAuthLost }: { onAuthLost: () => void }) {
       fetching.current = false;
       if (mounted.current) setRefreshing(false);
     }
-  }, []);
+  }, [onAuthLost]);
   useEffect(() => {
     mounted.current = true;
     void Promise.resolve().then(refresh);
@@ -339,7 +346,6 @@ function Shell({ onAuthLost }: { onAuthLost: () => void }) {
           </span>
           <span>
             <strong>OpenSuperAgent</strong>
-            <small>{tr("nav.tagline")}</small>
           </span>
         </a>
         <nav aria-label={tr("nav.main")}>
@@ -365,6 +371,11 @@ function Shell({ onAuthLost }: { onAuthLost: () => void }) {
                         {data?.skills.length ?? 0}
                       </span>
                     )}
+                    {item.id === "workers" && (
+                      <span className="nav-number">
+                        {data?.definitions.length ?? 0}
+                      </span>
+                    )}
                   </a>
                 ))}
             </div>
@@ -379,12 +390,12 @@ function Shell({ onAuthLost }: { onAuthLost: () => void }) {
             {tr("nav.system")}{" "}
           </a>
           <div className="sidebar-user">
-            <span className="user-avatar">T</span>
-            <span>
-              <b>{tr("nav.owner")}</b>
-              <small>{tr("nav.localAdmin")}</small>
+            <span className="user-avatar">
+              {(ownerName || tr("nav.owner")).slice(0, 1).toUpperCase()}
             </span>
-            <ShieldCheckIcon size={17} />
+            <span>
+              <b>{ownerName || tr("nav.owner")}</b>
+            </span>
           </div>
         </div>
       </aside>
@@ -429,7 +440,9 @@ function Shell({ onAuthLost }: { onAuthLost: () => void }) {
             >
               <ArrowClockwiseIcon className={refreshing ? "spin" : ""} />
             </Button>
-            <span className="user-avatar small">T</span>
+            <span className="user-avatar small">
+              {(ownerName || tr("nav.owner")).slice(0, 1).toUpperCase()}
+            </span>
           </div>
         </header>
         <main id="main" className="main-content">

@@ -280,6 +280,7 @@ export const api = {
       body: JSON.stringify(credentials),
     }),
   logout: () => req<{ ok: boolean }>("/api/auth/logout", { method: "POST", body: "{}" }),
+  authMe: () => req<{ owner: { username: string; createdAt: string } | null }>("/api/auth/me"),
   seedCatalog: () =>
     req<{
       definitions: { id: string; description: string; skills: string[] }[];

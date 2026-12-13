@@ -431,6 +431,7 @@ export const en: Record<string, string> = {
   "setup.account.passwordHint": "At least 8 characters. Reset anytime with the opensuperagent passwd command.",
   "setup.account.title": "Create the owner account",
   "setup.account.username": "Username",
+  "setup.back": "Back",
   "setup.channel.body": "Beyond the console, tasks can arrive from message channels. Configure one now or later on the connections page.",
   "setup.channel.feishu": "Feishu",
   "setup.channel.feishuChat": "Allowed chat ID (optional)",

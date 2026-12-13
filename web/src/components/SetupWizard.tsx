@@ -18,18 +18,12 @@ import {
   type SetupStatus,
 } from "../api";
 import { invalidateSettings } from "../lib/modelref";
+import { PROVIDER_PRESETS } from "../lib/presets";
 import { Button } from "./ui/button";
 
 const STEPS = ["account", "provider", "channel", "workers", "skills", "done"] as const;
 type Step = (typeof STEPS)[number];
 
-const presets = [
-  { name: "DeepSeek", url: "https://api.deepseek.com", protocol: "openai-compatible" },
-  { name: "OpenAI", url: "https://api.openai.com/v1", protocol: "openai-compatible" },
-  { name: "Anthropic", url: "https://api.anthropic.com/v1", protocol: "anthropic" },
-  { name: "Ollama", url: "http://127.0.0.1:11434/v1", protocol: "openai-compatible" },
-  { name: "自定义 / OpenAI Compatible", url: "", protocol: "openai-compatible" },
-] as const;
 
 export function SetupWizard({
   status,
@@ -46,6 +40,7 @@ export function SetupWizard({
 
   const stepIndex = STEPS.indexOf(step);
   const next = () => setStep(STEPS[Math.min(stepIndex + 1, STEPS.length - 1)]!);
+  const back = () => setStep(STEPS[Math.max(stepIndex - 1, 0)]!);
   const skip = async (name: Step) => {
     try {
       const result = await api.setupSkip(name);
@@ -97,8 +92,8 @@ export function SetupWizard({
               }}
             />
           )}
-          {step === "provider" && <ProviderStep onDone={() => next()} onSkip={() => skip("provider")} />}
-          {step === "channel" && <ChannelStep onDone={() => next()} onSkip={() => skip("channel")} />}
+          {step === "provider" && <ProviderStep onDone={() => next()} onSkip={() => skip("provider")} onBack={back} />}
+          {step === "channel" && <ChannelStep onDone={() => next()} onSkip={() => skip("channel")} onBack={back} />}
           {step === "workers" && (
             <CatalogStep
               kind="workers"
@@ -107,6 +102,7 @@ export function SetupWizard({
                 next();
               }}
               onSkip={() => skip("workers")}
+              onBack={back}
             />
           )}
           {step === "skills" && (
@@ -115,6 +111,7 @@ export function SetupWizard({
               workerChoice={workerChoice}
               onDone={() => next()}
               onSkip={() => skip("skills")}
+              onBack={back}
             />
           )}
           {step === "done" && <DoneStep skipped={skipped} onEnter={onDone} />}
@@ -126,15 +123,22 @@ export function SetupWizard({
 
 function StepNav({
   onSkip,
+  onBack,
   skipLabel,
   children,
 }: {
   onSkip?: () => void;
+  onBack?: () => void;
   skipLabel?: string;
   children?: React.ReactNode;
 }) {
   return (
     <div className="form-action-row provider-save-row">
+      {onBack && (
+        <Button type="button" variant="outline" onClick={onBack}>
+          {tr("setup.back")}
+        </Button>
+      )}
       {onSkip && (
         <Button type="button" variant="ghost" onClick={onSkip}>
           {skipLabel ?? tr("setup.skip")}
@@ -222,10 +226,13 @@ function AccountStep({
   );
 }
 
-function ProviderStep({ onDone, onSkip }: { onDone: () => void; onSkip: () => void }) {
+function ProviderStep({ onDone, onSkip, onBack }: { onDone: () => void; onSkip: () => void; onBack: () => void }) {
   useLocale();
-  const [preset, setPreset] = useState(0);
-  const [draft, setDraft] = useState({ name: "DeepSeek", baseUrl: "https://api.deepseek.com", apiKey: "" });
+  const [preset, setPreset] = useState(() => PROVIDER_PRESETS.findIndex((p) => p.key === "deepseek"));
+  const [draft, setDraft] = useState(() => {
+    const initial = PROVIDER_PRESETS.find((p) => p.key === "deepseek")!;
+    return { name: initial.name, baseUrl: initial.baseUrl, apiKey: "" };
+  });
   const [models, setModels] = useState<string[]>([]);
   const [selected, setSelected] = useState<string[]>([]);
   const [routerModel, setRouterModel] = useState("");
@@ -234,8 +241,8 @@ function ProviderStep({ onDone, onSkip }: { onDone: () => void; onSkip: () => vo
 
   const choosePreset = (index: number) => {
     setPreset(index);
-    const p = presets[index]!;
-    setDraft((d) => ({ ...d, name: p.name, baseUrl: p.url }));
+    const p = PROVIDER_PRESETS[index]!;
+    setDraft((d) => ({ ...d, name: p.name, baseUrl: p.baseUrl }));
   };
 
   const probe = async () => {
@@ -243,7 +250,7 @@ function ProviderStep({ onDone, onSkip }: { onDone: () => void; onSkip: () => vo
     setNotice(null);
     try {
       const result = await api.probeProvider({
-        protocol: presets[preset]!.protocol,
+        protocol: PROVIDER_PRESETS[preset]!.protocol,
         baseUrl: draft.baseUrl,
         apiKey: draft.apiKey,
         action: "models",
@@ -269,7 +276,7 @@ function ProviderStep({ onDone, onSkip }: { onDone: () => void; onSkip: () => vo
       await api.saveProvider({
         id,
         name: draft.name,
-        protocol: presets[preset]!.protocol as ProviderConfig["protocol"],
+        protocol: PROVIDER_PRESETS[preset]!.protocol as ProviderConfig["protocol"],
         baseUrl: draft.baseUrl,
         apiKey: draft.apiKey,
         models: selected.length ? selected : model ? [model] : [],
@@ -302,9 +309,9 @@ function ProviderStep({ onDone, onSkip }: { onDone: () => void; onSkip: () => vo
       <label>
         {tr("model.quickSetup")}
         <select value={preset} onChange={(e) => choosePreset(Number(e.target.value))}>
-          {presets.map((p, i) => (
-            <option key={p.name} value={i}>
-              {tr(p.name)}
+          {PROVIDER_PRESETS.map((p, i) => (
+            <option key={p.key} value={i}>
+              {p.name}
             </option>
           ))}
         </select>
@@ -391,7 +398,7 @@ function ProviderStep({ onDone, onSkip }: { onDone: () => void; onSkip: () => vo
           {notice.text}
         </div>
       )}
-      <StepNav onSkip={onSkip}>
+      <StepNav onSkip={onSkip} onBack={onBack}>
         <Button type="submit" disabled={!!busy}>
           {busy === "save" ? tr("common.saving") : tr("setup.provider.save")}
         </Button>
@@ -400,7 +407,7 @@ function ProviderStep({ onDone, onSkip }: { onDone: () => void; onSkip: () => vo
   );
 }
 
-function ChannelStep({ onDone, onSkip }: { onDone: () => void; onSkip: () => void }) {
+function ChannelStep({ onDone, onSkip, onBack }: { onDone: () => void; onSkip: () => void; onBack: () => void }) {
   useLocale();
   const [choice, setChoice] = useState<"none" | "github" | "feishu" | "webhook">("none");
   const [github, setGithub] = useState({ token: "", repo: "", actor: "" });
@@ -524,7 +531,7 @@ function ChannelStep({ onDone, onSkip }: { onDone: () => void; onSkip: () => voi
       )}
       {choice === "webhook" && <p className="muted">{tr("setup.channel.webhookNote")}</p>}
       {notice && <div className="error-banner">{notice.text}</div>}
-      <StepNav onSkip={onSkip}>
+      <StepNav onSkip={onSkip} onBack={onBack}>
         <Button type="submit" disabled={busy}>
           {busy ? tr("common.saving") : choice === "none" ? tr("setup.next") : tr("setup.channel.save")}
         </Button>
@@ -538,16 +545,18 @@ function CatalogStep({
   workerChoice = [],
   onDone,
   onSkip,
+  onBack,
 }: {
   kind: "workers" | "skills";
   /** Workers chosen in the previous step; their skill refs are preselected. */
   workerChoice?: string[];
   onDone: (selected: string[]) => void;
   onSkip: () => void;
+  onBack: () => void;
 }) {
   useLocale();
   const [catalog, setCatalog] = useState<{
-    definitions: { id: string; description: string }[];
+    definitions: { id: string; description: string; skills: string[] }[];
     skills: { name: string; description: string }[];
   } | null>(null);
   const [selected, setSelected] = useState<string[]>([]);
@@ -577,6 +586,13 @@ function CatalogStep({
   const entries = kind === "workers"
     ? (catalog?.definitions ?? []).map((d) => ({ key: d.id, description: d.description }))
     : (catalog?.skills ?? []).map((sk) => ({ key: sk.name, description: sk.description }));
+  const referencedSkills = new Set(
+    kind === "skills"
+      ? (catalog?.definitions ?? [])
+          .filter((d) => workerChoice.includes(d.id))
+          .flatMap((d) => d.skills)
+      : [],
+  );
 
   const save = async () => {
     setBusy(true);
@@ -606,34 +622,51 @@ function CatalogStep({
         </div>
       )}
       {catalog && (
-        <div className="check-list setup-catalog-list">
-          {entries.map((entry) => (
-            <label key={entry.key} className="check-row">
-              <input
-                type="checkbox"
-                checked={selected.includes(entry.key)}
-                onChange={(e) =>
-                  setSelected(
-                    e.target.checked
-                      ? [...selected, entry.key]
-                      : selected.filter((x) => x !== entry.key),
-                  )
-                }
-              />
-              <span className="check-name">{entry.key}</span>
-              {recommended.includes(entry.key) && (
-                <span className="model-usage">{tr("setup.recommended")}</span>
-              )}
-              {kind === "skills" && selected.includes(entry.key) && (
-                <span className="model-usage">{tr("setup.referenced")}</span>
-              )}
-              <small>{tr(entry.description)}</small>
-            </label>
-          ))}
+        <div className="setup-catalog-grid">
+          {[...entries]
+            .sort(
+              (a, b) =>
+                Number(selected.includes(b.key)) - Number(selected.includes(a.key)) ||
+                a.key.localeCompare(b.key),
+            )
+            .map((entry) => {
+              const active = selected.includes(entry.key);
+              return (
+                <button
+                  type="button"
+                  key={entry.key}
+                  className={`setup-catalog-card ${active ? "active" : ""}`}
+                  aria-pressed={active}
+                  onClick={() =>
+                    setSelected(
+                      active
+                        ? selected.filter((x) => x !== entry.key)
+                        : [...selected, entry.key],
+                    )
+                  }
+                >
+                  <span className="setup-catalog-head">
+                    <strong>{entry.key}</strong>
+                    <span className="setup-catalog-check">
+                      {active ? "✓" : ""}
+                    </span>
+                  </span>
+                  <small>{tr(entry.description)}</small>
+                  <span className="setup-catalog-tags">
+                    {recommended.includes(entry.key) && (
+                      <span className="model-usage">{tr("setup.recommended")}</span>
+                    )}
+                    {kind === "skills" && referencedSkills.has(entry.key) && (
+                      <span className="model-usage">{tr("setup.referenced")}</span>
+                    )}
+                  </span>
+                </button>
+              );
+            })}
         </div>
       )}
       {notice && <div className="error-banner">{notice.text}</div>}
-      <StepNav onSkip={onSkip}>
+      <StepNav onSkip={onSkip} onBack={onBack}>
         <Button type="button" disabled={busy || !catalog} onClick={() => void save()}>
           {busy ? tr("common.saving") : tr(`setup.${kind}.import`, { v0: selected.length })}
         </Button>

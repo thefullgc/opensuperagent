@@ -13,4 +13,5 @@ config.yaml
 coverage/
 .instance.lock
 docs/
+artifacts/backup-osa-*.tar.gz
 artifacts/
