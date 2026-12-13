@@ -14,7 +14,7 @@ OpenSuperAgent 的设计受 DeepSeek Harness 团队[《Super-agent 设计探索�
 
 ## 试试看
 
-需要 **Node.js >= 22.13.0**，以及可用的模型 API。
+需要 **Node.js >= 22.19.0**，以及可用的模型 API。
 
 ```sh
 npm install -g opensuperagent

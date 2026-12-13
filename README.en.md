@@ -12,7 +12,7 @@ The project is still in its early stages. Join in to explore and improve it.
 
 ## Try it
 
-Requires **Node.js >= 22.13.0** and access to a model API.
+Requires **Node.js >= 22.19.0** and access to a model API.
 
 ```sh
 npm install -g opensuperagent
