@@ -187,3 +187,58 @@ it("fails a Task visibly when the Worker session cannot open", async () => {
     await h.close();
   }
 });
+
+it("exposes operational health through /api/system", async () => {
+  const h = temporaryApp();
+  try {
+    // No app.start(): the health snapshot must be deterministic, and a running
+    // pump would consume the seeded stuck input before the assertions run.
+    h.app.config.console.admin_token = "fixture-admin";
+    await h.api.start();
+    const headers = { Authorization: "Bearer fixture-admin" };
+    const read = async () =>
+      (await (await fetch(`${h.api.url}/api/system`, { headers })).json()) as {
+        health: {
+          status: string;
+          queues: {
+            router: { pending: number; oldestSeconds: number };
+            workers: { pending: number };
+            deliveries: { pending: number };
+          };
+          errors: {
+            lastHour: number;
+            recent: { scope: string; summary: string; createdAt: string }[];
+          };
+          routing: { router: string | null; worker: string | null };
+        };
+      };
+
+    const healthy = await read();
+    assert.equal(healthy.health.status, "ok");
+    assert.equal(healthy.health.queues.router.pending, 0);
+    assert.equal(healthy.health.errors.lastHour, 0);
+
+    // A journal error degrades the status and shows up in recent errors.
+    h.app.events.emit({
+      scope: "system",
+      kind: "error",
+      summary: "Provider probe failed: boom",
+    });
+    const degraded = await read();
+    assert.equal(degraded.health.status, "degraded");
+    assert.equal(degraded.health.errors.lastHour, 1);
+    assert.equal(degraded.health.errors.recent[0]!.summary, "Provider probe failed: boom");
+
+    // A pending input older than 60s means the runtime is stuck.
+    const stuck = h.app.submitConsole({ text: "never processed" });
+    h.app.store.db
+      .prepare("UPDATE inbox SET created_at = ? WHERE trigger_id = ?")
+      .run(new Date(Date.now() - 120_000).toISOString(), stuck.trigger.id);
+    const attention = await read();
+    assert.equal(attention.health.status, "attention");
+    assert.equal(attention.health.queues.router.pending, 1);
+    assert.ok(attention.health.queues.router.oldestSeconds >= 120);
+  } finally {
+    await h.close();
+  }
+});

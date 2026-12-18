@@ -186,6 +186,23 @@ export interface TaskFlow {
     createdAt: string;
   }[];
 }
+export interface HealthQueue {
+  pending: number;
+  oldestSeconds: number;
+}
+export interface HealthInfo {
+  status: "ok" | "degraded" | "attention" | "unconfigured";
+  queues: {
+    router: HealthQueue;
+    workers: HealthQueue;
+    deliveries: HealthQueue;
+  };
+  errors: {
+    lastHour: number;
+    recent: { scope: string; summary: string; createdAt: string }[];
+  };
+  routing: { router: string | null; worker: string | null };
+}
 export interface SystemInfo {
   version?: string;
   repository?: string;
@@ -199,6 +216,7 @@ export interface SystemInfo {
   definitions: number;
   skills: number;
   agent: string;
+  health?: HealthInfo;
 }
 export class ApiError extends Error {
   status: number;

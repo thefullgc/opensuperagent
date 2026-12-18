@@ -868,6 +868,7 @@ export class ApiServer {
           skills: this.app.store.catalog.listSkills().length,
           agent: this.app.agentMode,
           engine: this.app.engineMode,
+          health: this.health(),
         });
       }
 
@@ -906,6 +907,95 @@ export class ApiServer {
       if (status >= 500) console.error("[api]", message);
       if (!res.headersSent) json(res, status, { error: message });
     }
+  }
+
+  /**
+   * Operational health snapshot for the System page. Derived from existing
+   * store data — the key signals are queue backlogs (inputs stuck pending
+   * mean the runtime is not processing) and recent journal errors (config
+   * failures surface here since the loops fail fast and visibly).
+   */
+  private health() {
+    const db = this.app.store.db;
+    const queues = db
+      .prepare(
+        `SELECT target, COUNT(*) AS count, MIN(created_at) AS oldest
+         FROM inbox WHERE status = 'pending' AND mode = 'execute'
+         GROUP BY target`,
+      )
+      .all() as { target: string; count: number; oldest: string }[];
+    const now = Date.now();
+    const ageSeconds = (oldest?: string | null) =>
+      oldest ? Math.max(0, Math.round((now - Date.parse(oldest)) / 1000)) : 0;
+    const router = queues.find((q) => q.target === "router");
+    const workerQueues = queues.filter((q) => q.target !== "router");
+    const workerPending = workerQueues.reduce((sum, q) => sum + q.count, 0);
+    const workerOldest = workerQueues
+      .map((q) => q.oldest)
+      .sort()[0];
+    const pendingDeliveries = this.app.store.deliveries.listPending();
+    const deliveryOldest = pendingDeliveries
+      .map((d) => d.createdAt)
+      .sort()[0];
+
+    const hourAgo = new Date(now - 3600_000).toISOString();
+    const errorCount = (
+      db
+        .prepare(
+          `SELECT COUNT(*) AS c FROM journal WHERE kind = 'error' AND created_at > ?`,
+        )
+        .get(hourAgo) as { c: number }
+    ).c;
+    const recentErrors = (
+      db
+        .prepare(
+          `SELECT scope, summary, created_at AS createdAt FROM journal
+           WHERE kind = 'error' ORDER BY created_at DESC LIMIT 5`,
+        )
+        .all() as { scope: string; summary: string; createdAt: string }[]
+    ).map((e) => ({
+      scope: e.scope,
+      summary: this.app.settings.redact(e.summary).slice(0, 300),
+      createdAt: e.createdAt,
+    }));
+
+    const routerAge = ageSeconds(router?.oldest);
+    const workerAge = ageSeconds(workerOldest);
+    const deliveryAge = ageSeconds(deliveryOldest);
+    // Inputs are pumped every ~400ms: anything pending for over a minute
+    // means the runtime cannot process it (broken config, exhausted budget).
+    const stuck =
+      routerAge > 60 || workerAge > 60 || deliveryAge > 300;
+    const status =
+      this.app.agentMode === "unconfigured"
+        ? "unconfigured"
+        : stuck
+          ? "attention"
+          : errorCount > 0
+            ? "degraded"
+            : "ok";
+
+    const routing = this.app.settings.routing;
+    return {
+      status,
+      queues: {
+        router: { pending: router?.count ?? 0, oldestSeconds: routerAge },
+        workers: { pending: workerPending, oldestSeconds: workerAge },
+        deliveries: {
+          pending: pendingDeliveries.length,
+          oldestSeconds: deliveryAge,
+        },
+      },
+      errors: { lastHour: errorCount, recent: recentErrors },
+      routing: {
+        router: routing?.router
+          ? `${routing.router.providerId}/${routing.router.model}`
+          : null,
+        worker: routing?.worker
+          ? `${routing.worker.providerId}/${routing.worker.model}`
+          : null,
+      },
+    };
   }
 
   private serveStatic(urlPath: string, res: ServerResponse): void {

@@ -4434,3 +4434,68 @@ button.user-avatar.user-menu-trigger[aria-expanded="true"] {
   text-align: center;
   margin: 6px 0 2px;
 }
+
+/* System health panel */
+.health-panel {
+  grid-column: 1 / -1;
+}
+.health-status-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #f4f6f2;
+  margin-bottom: 14px;
+  font-size: 13px;
+}
+.health-status-row .muted {
+  font-size: 12px;
+}
+.health-dot-ok {
+  background: #78a273;
+  box-shadow: 0 0 0 3px #78a27312;
+}
+.health-dot-degraded {
+  background: #c9a24b;
+  box-shadow: 0 0 0 3px #c9a24b12;
+}
+.health-dot-attention {
+  background: #c25e4e;
+  box-shadow: 0 0 0 3px #c25e4e12;
+}
+.health-dot-unconfigured {
+  background: #9aa09a;
+}
+.health-errors {
+  margin-top: 14px;
+  border-top: 1px solid #e6e9e3;
+  padding-top: 12px;
+}
+.health-errors h3 {
+  font-size: 12px;
+  font-weight: 600;
+  margin: 0 0 8px;
+}
+.health-errors ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.health-errors li {
+  font-size: 12px;
+}
+.health-errors li code {
+  font-size: 11px;
+  background: #eef1ec;
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+.health-errors li p {
+  margin: 2px 0 0;
+  color: #4a4e48;
+  word-break: break-word;
+}

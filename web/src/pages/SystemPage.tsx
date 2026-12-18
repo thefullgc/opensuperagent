@@ -13,6 +13,13 @@ import {
 } from "@phosphor-icons/react";
 import { Button } from "../components/ui/button";
 import { PageHeading } from "../components/shared";
+const healthStatusCopy = {
+  ok: { label: "system.healthOk", hint: "system.healthHintOk" },
+  degraded: { label: "system.healthDegraded", hint: "system.healthHintDegraded" },
+  attention: { label: "system.healthAttention", hint: "system.healthHintAttention" },
+  unconfigured: { label: "system.healthUnconfigured", hint: "system.healthHintUnconfigured" },
+} as const;
+
 export function SystemPage({ data }: { data: Overview }) {
   useLocale();
   const [info, setInfo] = useState<SystemInfo | null>(null);
@@ -44,6 +51,78 @@ export function SystemPage({ data }: { data: Overview }) {
         )}
       />
       <div className="settings-grid">
+          {info?.health && (
+            <section className="panel settings-panel health-panel">
+              <h2>
+                <ShieldCheckIcon />
+                {tr("system.health")}
+              </h2>
+              <div className="health-status-row">
+                <span className={`state-dot health-dot-${info.health.status}`} />
+                <b>{tr(healthStatusCopy[info.health.status].label)}</b>
+                <span className="muted">
+                  {tr(healthStatusCopy[info.health.status].hint)}
+                </span>
+              </div>
+              <dl>
+                <dt>{tr("system.routerModel")}</dt>
+                <dd>
+                  <code>{info.health.routing.router ?? tr("system.notConfigured")}</code>
+                </dd>
+                <dt>{tr("system.workerModel")}</dt>
+                <dd>
+                  <code>{info.health.routing.worker ?? tr("system.notConfigured")}</code>
+                </dd>
+                <dt>{tr("system.routerQueue")}</dt>
+                <dd>
+                  {info.health.queues.router.pending > 0
+                    ? tr("system.pendingAge", {
+                        v0: info.health.queues.router.pending,
+                        v1: info.health.queues.router.oldestSeconds,
+                      })
+                    : tr("system.queueClear")}
+                </dd>
+                <dt>{tr("system.workerQueue")}</dt>
+                <dd>
+                  {info.health.queues.workers.pending > 0
+                    ? tr("system.pendingAge", {
+                        v0: info.health.queues.workers.pending,
+                        v1: info.health.queues.workers.oldestSeconds,
+                      })
+                    : tr("system.queueClear")}
+                </dd>
+                <dt>{tr("system.deliveryQueue")}</dt>
+                <dd>
+                  {info.health.queues.deliveries.pending > 0
+                    ? tr("system.pendingAge", {
+                        v0: info.health.queues.deliveries.pending,
+                        v1: info.health.queues.deliveries.oldestSeconds,
+                      })
+                    : tr("system.queueClear")}
+                </dd>
+              </dl>
+              {info.health.errors.lastHour > 0 ? (
+                <div className="health-errors">
+                  <h3>
+                    {tr("system.errorCount", { v0: info.health.errors.lastHour })}
+                  </h3>
+                  <ul>
+                    {info.health.errors.recent.map((e, i) => (
+                      <li key={i}>
+                        <code>{e.scope}</code>{" "}
+                        <span className="muted">
+                          {new Date(e.createdAt).toLocaleTimeString()}
+                        </span>
+                        <p>{e.summary}</p>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : (
+                <p className="muted">{tr("system.noRecentErrors")}</p>
+              )}
+            </section>
+          )}
           <section className="panel settings-panel">
             <h2>
               <CpuIcon />
