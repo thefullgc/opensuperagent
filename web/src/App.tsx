@@ -318,6 +318,9 @@ function Shell({ onAuthLost }: { onAuthLost: () => void }) {
     const onHash = () => {
       setPage(initialPage());
       setSidebarOpen(false);
+      // Detail panels are page-scoped overlays: leaving the page closes them
+      // instead of letting them float over unrelated content.
+      setSelection(null);
     };
     window.addEventListener("keydown", onKey);
     window.addEventListener("hashchange", onHash);
@@ -332,6 +335,7 @@ function Shell({ onAuthLost }: { onAuthLost: () => void }) {
       location.hash = next;
       setPage(next as Page);
       setSidebarOpen(false);
+      setSelection(null);
     }
   }, []);
   const openWorker = useCallback(

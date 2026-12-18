@@ -236,6 +236,7 @@ function ProviderStep({ onDone, onSkip, onBack }: { onDone: () => void; onSkip: 
   const [models, setModels] = useState<string[]>([]);
   const [selected, setSelected] = useState<string[]>([]);
   const [routerModel, setRouterModel] = useState("");
+  const [workerModel, setWorkerModel] = useState("");
   const [busy, setBusy] = useState("");
   const [notice, setNotice] = useState<{ text: string; error?: boolean } | null>(null);
 
@@ -258,6 +259,7 @@ function ProviderStep({ onDone, onSkip, onBack }: { onDone: () => void; onSkip: 
       setModels(result.models);
       setSelected(result.models.slice(0, 5));
       if (!routerModel && result.models[0]) setRouterModel(result.models[0]);
+      if (!workerModel && result.models[0]) setWorkerModel(result.models[0]);
       setNotice({ text: tr("model.modelsFound", { v0: result.models.length }) });
     } catch (e) {
       setNotice({ text: e instanceof Error ? e.message : String(e), error: true });
@@ -273,6 +275,7 @@ function ProviderStep({ onDone, onSkip, onBack }: { onDone: () => void; onSkip: 
     try {
       const id = draft.name.toLowerCase().replace(/[^a-z0-9_-]+/g, "-") || "default";
       const model = routerModel || selected[0] || models[0] || "";
+      const worker = workerModel || model;
       await api.saveProvider({
         id,
         name: draft.name,
@@ -287,7 +290,7 @@ function ProviderStep({ onDone, onSkip, onBack }: { onDone: () => void; onSkip: 
         await api.saveRouting({
           ...settings.routing,
           router: { providerId: id, model },
-          worker: { providerId: id, model },
+          worker: { providerId: id, model: worker },
         });
       }
       invalidateSettings();
@@ -380,9 +383,20 @@ function ProviderStep({ onDone, onSkip, onBack }: { onDone: () => void; onSkip: 
             </div>
           </fieldset>
           <label>
-            {tr("setup.provider.defaultModel")}
-            <small>{tr("setup.provider.defaultModelHint")}</small>
+            {tr("setup.provider.routerModel")}
+            <small>{tr("setup.provider.routerModelHint")}</small>
             <select value={routerModel} onChange={(e) => setRouterModel(e.target.value)}>
+              {(selected.length ? selected : models).map((model) => (
+                <option key={model} value={model}>
+                  {model}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            {tr("setup.provider.workerModel")}
+            <small>{tr("setup.provider.workerModelHint")}</small>
+            <select value={workerModel} onChange={(e) => setWorkerModel(e.target.value)}>
               {(selected.length ? selected : models).map((model) => (
                 <option key={model} value={model}>
                   {model}

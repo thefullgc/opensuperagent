@@ -72,17 +72,43 @@ export class WorkerLoop {
 
       // The brief only matters when the session opens: reading it on every pump
       // tick would hit the disk every 400ms for each active Task.
-      const handle =
-        this.sessions.get(taskId) ??
-        (await this.sessions.open(taskId, {
-          cwd: task.workspacePath,
-          systemPrompt: buildWorkerPrompt(
-            task.definition.systemPrompt,
-            task.definition.skills,
-            readProjectContext(task.workspacePath),
-          ),
-          model: task.definition.model,
-        }));
+      let handle;
+      try {
+        handle =
+          this.sessions.get(taskId) ??
+          (await this.sessions.open(taskId, {
+            cwd: task.workspacePath,
+            systemPrompt: buildWorkerPrompt(
+              task.definition.systemPrompt,
+              task.definition.skills,
+              readProjectContext(task.workspacePath),
+            ),
+            model: task.definition.model,
+          }));
+      } catch (error) {
+        // Session-open failures are almost always configuration errors, not
+        // transient network issues. Without a run there is nothing to settle,
+        // so the task would retry every pump tick forever. Fail it visibly
+        // instead of spinning.
+        const reason = this.redact(
+          error instanceof Error ? error.message : String(error),
+        );
+        this.controls.submitResult({
+          taskId,
+          sessionId: `system:open-failure:${taskId}`,
+          runId: `open-failure:${taskId}`,
+          toolCallId: `system:open-failure:${taskId}`,
+          outcome: "failed",
+          notice: `任务无法启动（配置错误）：${reason.slice(0, 300)}`,
+          summary: `Worker session could not start: ${reason}`,
+        });
+        this.events.emit({
+          scope: taskId,
+          kind: "error",
+          summary: reason,
+        });
+        throw error;
+      }
 
       const batch = this.sessions.beginRun(taskId, (items) => {
         const history = this.store.db

@@ -588,6 +588,30 @@ it("uses Pizza's native Anthropic streaming protocol and application tools", asy
   }
 });
 
+it("runs an OpenAI-compatible local provider without an API key", async () => {
+  const h = await pizzaHarness(() => ({ text: "Local provider answered" }));
+  try {
+    h.app.settings.saveProvider({
+      id: "local-noauth",
+      name: "Local no-auth provider",
+      baseUrl: h.remote.url,
+      apiKey: "",
+      models: ["local-model"],
+    });
+    h.app.settings.saveRouting({
+      router: { providerId: "probe", model: "router" },
+      worker: { providerId: "local-noauth", model: "local-model" },
+      profiles: {},
+    });
+    const id = h.task();
+    await h.app.workerLoop.tick(id);
+    assert.equal(h.requests.at(-1).model, "local-model");
+    assert.equal(h.app.store.runs.listIncomplete().length, 0);
+  } finally {
+    await h.close();
+  }
+});
+
 it("rotates credentials for the next Run without recreating the Pizza session", async () => {
   const h = await pizzaHarness(() => ({ text: "Authorized" }));
   try {

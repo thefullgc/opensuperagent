@@ -126,3 +126,64 @@ it("sends one Router reply per incoming message and rejects replaying a prior Ru
     await h.close();
   }
 });
+
+it("fails Router inputs visibly once instead of retrying forever when the session cannot open", async () => {
+  const h = temporaryApp(() => async () => {
+    throw new Error("provider config broken");
+  });
+  try {
+    await h.app.start();
+    const submitted = h.app.submitConsole({ text: "hello there" });
+    for (let i = 0; i < 6; i++) await h.app.pump();
+
+    // The input is consumed with a visible error reply, not stuck in pending.
+    assert.equal(h.app.store.inbox.listPending("router").length, 0);
+    const replies = h.app.store.deliveries
+      .listByTarget("console", submitted.trigger.threadId ?? submitted.trigger.id)
+      .filter((d) => d.content.includes("provider config broken"));
+    assert.equal(replies.length, 1);
+
+    // Error events do not grow once the input is consumed: no error storm.
+    const errorsBefore = h.app.events
+      .list("system", 100)
+      .filter((e) => e.kind === "error").length;
+    assert.ok(errorsBefore <= 2, `expected few error events, got ${errorsBefore}`);
+    for (let i = 0; i < 4; i++) await h.app.pump();
+    const errorsAfter = h.app.events
+      .list("system", 100)
+      .filter((e) => e.kind === "error").length;
+    assert.equal(errorsAfter, errorsBefore);
+  } finally {
+    await h.close();
+  }
+});
+
+it("fails a Task visibly when the Worker session cannot open", async () => {
+  const h = temporaryApp((factory) => async (opts) => {
+    if (opts.session.owner !== "router" && opts.session.owner !== "watchdog")
+      throw new Error("worker provider broken");
+    return factory(opts);
+  });
+  try {
+    await h.app.start();
+    h.app.submitConsole({ text: "build something" });
+    for (let i = 0; i < 8; i++) await h.app.pump();
+
+    const tasks = h.app.store.tasks.list();
+    assert.equal(tasks.length, 1);
+    assert.equal(tasks[0]!.status, "failed");
+    assert.match(tasks[0]!.result?.notice ?? "", /配置错误|worker provider broken/);
+
+    // Once the task is terminal, further pumps must not add new error events.
+    const errorsBefore = h.app.events
+      .list("system", 100)
+      .filter((e) => e.kind === "error").length;
+    for (let i = 0; i < 4; i++) await h.app.pump();
+    const errorsAfter = h.app.events
+      .list("system", 100)
+      .filter((e) => e.kind === "error").length;
+    assert.equal(errorsAfter, errorsBefore);
+  } finally {
+    await h.close();
+  }
+});

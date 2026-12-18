@@ -89,6 +89,33 @@ export class App {
   private pumpTimer: NodeJS.Timeout | null = null;
   private stopping = false;
   private pendingPumps = new Set<Promise<void>>();
+  private lastPumpError: { summary: string; count: number; lastEmitAt: number } | null =
+    null;
+
+  /**
+   * The pump runs every ~400ms, so an error that repeats every tick (for
+   * example a broken provider config) would flood the journal. Emit the
+   * first occurrence immediately, then suppress identical repeats and
+   * re-report at most once every 30s with a repeat count.
+   */
+  private emitPumpError(error: unknown): void {
+    const summary = this.settings.redact(String(error));
+    const now = Date.now();
+    const last = this.lastPumpError;
+    if (last && last.summary === summary) {
+      last.count += 1;
+      if (now - last.lastEmitAt < 30_000) return;
+      this.events.emit({
+        scope: "system",
+        kind: "error",
+        summary: `${summary} (repeated ${last.count}x; further duplicates suppressed)`,
+      });
+      last.lastEmitAt = now;
+      return;
+    }
+    this.lastPumpError = { summary, count: 1, lastEmitAt: now };
+    this.events.emit({ scope: "system", kind: "error", summary });
+  }
 
   constructor(
     readonly config: AppConfig,
@@ -544,12 +571,7 @@ export class App {
         this.delivery.flushPending(),
       ]);
       for (const result of progress)
-        if (result.status === "rejected")
-          this.events.emit({
-            scope: "system",
-            kind: "error",
-            summary: this.settings.redact(String(result.reason)),
-          });
+        if (result.status === "rejected") this.emitPumpError(result.reason);
       const routed = progress[0]?.status === "fulfilled" && progress[0].value;
       const worked =
         progress[1]?.status === "fulfilled" ? Number(progress[1].value) : 0;
@@ -574,11 +596,7 @@ export class App {
       }
     } catch (err) {
       console.error("[pump]", err);
-      this.events.emit({
-        scope: "system",
-        kind: "error",
-        summary: this.settings.redact(String(err)),
-      });
+      this.emitPumpError(err);
     }
   }
 }

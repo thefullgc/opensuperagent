@@ -196,9 +196,10 @@ export function createPizzaFacadeFactory(deps: {
         : isRouter || isWatchdog
           ? cfg.routerModel
           : cfg.workerModel;
+      const runtimeApiKey = cfg.apiKey || "unused";
       registry.registerProvider(cfg.provider, {
         baseUrl: cfg.baseUrl,
-        apiKey: cfg.apiKey,
+        apiKey: runtimeApiKey,
         api:
           cfg.protocol === "anthropic"
             ? "anthropic-messages"
@@ -215,7 +216,7 @@ export function createPizzaFacadeFactory(deps: {
           },
         ],
       });
-      auth.setRuntimeApiKey(cfg.provider, cfg.apiKey || "unused");
+      auth.setRuntimeApiKey(cfg.provider, runtimeApiKey);
       const model = registry.find(cfg.provider, modelId);
       if (!model)
         throw new Error(`Model ${cfg.provider}/${modelId} unavailable`);

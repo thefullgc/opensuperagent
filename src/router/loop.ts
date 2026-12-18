@@ -6,6 +6,7 @@ import type { SessionManager } from "../session/manager.js";
 import { formatRouterBatch } from "./prompts.js";
 import type { DeliveryService } from "../delivery/index.js";
 import { rows } from "../storage/db.js";
+import type { InboxItem } from "../types.js";
 
 /**
  * Router turn loop.
@@ -49,6 +50,29 @@ export class RouterLoop {
       .map(({ role, text }) => ({ role, text }));
   }
 
+  /**
+   * Never lose a user message silently: each input gets a visible error reply
+   * in its own conversation, then the inbox entries are marked done so the
+   * same failure does not retry forever on every pump tick.
+   */
+  private failInputsVisibly(items: InboxItem[], content: string): void {
+    for (const item of items) {
+      try {
+        const trigger = this.store.triggers.get(item.triggerId);
+        if (!trigger) continue;
+        this.delivery.enqueue({
+          channel: trigger.source === "console" ? "console" : trigger.source,
+          target: trigger.threadId ?? trigger.id,
+          content,
+          idempotencyKey: `error:${item.triggerId}`,
+        });
+      } catch {
+        /* best effort */
+      }
+    }
+    this.store.inbox.markDone(items.map((i) => i.id));
+  }
+
   async tick(): Promise<boolean> {
     if (this.running) return false;
     if (!this.sessions.isIdle("router")) return false;
@@ -62,10 +86,24 @@ export class RouterLoop {
 
     this.running = true;
     try {
-      const handle = await this.sessions.open("router", {
-        systemPrompt: this.routerPrompt(),
-        model: this.config.models.router,
-      });
+      let handle;
+      try {
+        handle = await this.sessions.open("router", {
+          systemPrompt: this.routerPrompt(),
+          model: this.config.models.router,
+        });
+      } catch (error) {
+        // Session-open failures are almost always configuration errors
+        // (invalid provider/model), not transient network issues. Retrying
+        // every pump tick would spin forever while the user only sees
+        // "Router is processing", so fail the pending inputs visibly instead.
+        const reason = error instanceof Error ? error.message : String(error);
+        this.failInputsVisibly(
+          pending,
+          `Router 无法启动（配置错误）：${reason.slice(0, 300)}。请检查 Provider 与模型设置后重新发送。\nRouter could not start (configuration error): ${reason.slice(0, 300)}. Check provider/model settings, then resend.`,
+        );
+        throw error;
+      }
 
       const batch = this.sessions.beginRun("router", (items) => {
         const enriched = items.map((i) => {
@@ -92,25 +130,11 @@ export class RouterLoop {
         this.store.inbox.markDone(batch.items.map((i) => i.id));
       } catch (error) {
         this.store.runs.transition(batch.run.id, "submitted", "failed");
-        // Never lose a user message silently: the turn is finished as far as
-        // the inbox is concerned, but each input gets a visible error reply
-        // in its own conversation instead of vanishing.
         const reason = error instanceof Error ? error.message : String(error);
-        for (const item of batch.items) {
-          try {
-            const trigger = this.store.triggers.get(item.triggerId);
-            if (!trigger) continue;
-            this.delivery.enqueue({
-              channel: trigger.source === "console" ? "console" : trigger.source,
-              target: trigger.threadId ?? trigger.id,
-              content: `Router 处理这条消息时出错了：${reason.slice(0, 300)}。请稍后重试或重新发送。\nRouter failed while handling this message: ${reason.slice(0, 300)}. Please try again.`,
-              idempotencyKey: `error:${item.triggerId}`,
-            });
-          } catch {
-            /* best effort */
-          }
-        }
-        this.store.inbox.markDone(batch.items.map((i) => i.id));
+        this.failInputsVisibly(
+          batch.items,
+          `Router 处理这条消息时出错了：${reason.slice(0, 300)}。请稍后重试或重新发送。\nRouter failed while handling this message: ${reason.slice(0, 300)}. Please try again.`,
+        );
         throw error;
       } finally {
         if (this.store.runs.get(batch.run.id)?.status === "submitted") {
