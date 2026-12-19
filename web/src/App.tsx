@@ -21,7 +21,9 @@ import {
   ArrowUpRightIcon,
   ArrowsSplitIcon,
   BooksIcon,
+  CaretDownIcon,
   CaretRightIcon,
+  CaretUpIcon,
   CheckCircleIcon,
   CircleNotchIcon,
   CommandIcon,
@@ -255,6 +257,26 @@ function Shell({ onAuthLost }: { onAuthLost: () => void }) {
   >(undefined);
   const [query, setQuery] = useState("");
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [heroCollapsed, setHeroCollapsed] = useState(() => {
+    try {
+      return localStorage.getItem("opensuperagent.overviewHero") === "collapsed";
+    } catch {
+      return false;
+    }
+  });
+  const toggleHero = useCallback(() => {
+    setHeroCollapsed((v) => {
+      try {
+        localStorage.setItem(
+          "opensuperagent.overviewHero",
+          !v ? "collapsed" : "expanded",
+        );
+      } catch {
+        /* storage unavailable */
+      }
+      return !v;
+    });
+  }, []);
   const [toast, setToast] = useState<{
     text: string;
     error?: boolean;
@@ -534,22 +556,55 @@ function Shell({ onAuthLost }: { onAuthLost: () => void }) {
             <>
               {page === "overview" && (
                 <>
-                  <PageHeading
-                    eyebrow="WORKSPACE OVERVIEW"
-                    title={tr("overview.title")}
-                    description={tr(
-                      "overview.description",
-                    )}
-                    action={
-                      <Button
-                        onClick={() => (location.hash = "#console")}
-                        className="primary-action"
-                      >
-                        <PlusIcon />
-                        {tr("common.newGoal")}{" "}
-                      </Button>
-                    }
-                  />
+                  {heroCollapsed ? (
+                    <div className="page-heading-compact">
+                      <span className="page-eyebrow">WORKSPACE OVERVIEW</span>
+                      <span className="heading-actions">
+                        <Button
+                          onClick={() => (location.hash = "#console")}
+                          className="primary-action"
+                        >
+                          <PlusIcon />
+                          {tr("common.newGoal")}{" "}
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={toggleHero}
+                          aria-label={tr("overview.expandHero")}
+                        >
+                          <CaretDownIcon />
+                        </Button>
+                      </span>
+                    </div>
+                  ) : (
+                    <PageHeading
+                      eyebrow="WORKSPACE OVERVIEW"
+                      title={tr("overview.title")}
+                      description={tr(
+                        "overview.description",
+                      )}
+                      action={
+                        <span className="heading-actions">
+                          <Button
+                            onClick={() => (location.hash = "#console")}
+                            className="primary-action"
+                          >
+                            <PlusIcon />
+                            {tr("common.newGoal")}{" "}
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={toggleHero}
+                            aria-label={tr("overview.collapseHero")}
+                          >
+                            <CaretUpIcon />
+                          </Button>
+                        </span>
+                      }
+                    />
+                  )}
                   <div className="stats-strip">
                     <Stat
                       label={tr("overview.statOpen")}
@@ -709,16 +764,7 @@ function Shell({ onAuthLost }: { onAuthLost: () => void }) {
                         (t) => t.definition.id === d.id,
                       );
                       return (
-                        <div
-                          className="worker-card"
-                          key={d.id}
-                          role="button"
-                          tabIndex={0}
-                          onClick={() => openWorker(d.id)}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter") openWorker(d.id);
-                          }}
-                        >
+                        <div className="worker-card" key={d.id}>
                           <div className="worker-card-top">
                             <span className="object-icon teal">
                               <RobotIcon size={26} />
@@ -729,10 +775,10 @@ function Shell({ onAuthLost }: { onAuthLost: () => void }) {
                                 variant="ghost"
                                 size="sm"
                                 title={tr("workers.edit")}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setEditingWorker({ definition: d });
-                                }}
+                                aria-label={tr("workers.edit")}
+                                onClick={() =>
+                                  setEditingWorker({ definition: d })
+                                }
                               >
                                 <PencilSimpleIcon />
                               </Button>
@@ -741,8 +787,8 @@ function Shell({ onAuthLost }: { onAuthLost: () => void }) {
                                 variant="ghost"
                                 size="sm"
                                 title={tr("workers.delete")}
-                                onClick={(e) => {
-                                  e.stopPropagation();
+                                aria-label={tr("workers.delete")}
+                                onClick={() => {
                                   if (!confirm(tr("workers.deleteConfirm", { v0: d.id }))) return;
                                   void api
                                     .deleteDefinition(d.id)
@@ -755,7 +801,20 @@ function Shell({ onAuthLost }: { onAuthLost: () => void }) {
                               <ArrowUpRightIcon size={19} />
                             </span>
                           </div>
-                          <h2>{d.id}</h2>
+                          {/* Stretched-link pattern: the title is the single
+                              semantic control; its ::after overlay covers the
+                              whole card so pointer users keep the large click
+                              target while edit/delete stay separate controls. */}
+                          <h2>
+                            <button
+                              type="button"
+                              className="worker-card-open"
+                              aria-label={tr("workers.openDetail", { v0: d.id })}
+                              onClick={() => openWorker(d.id)}
+                            >
+                              {d.id}
+                            </button>
+                          </h2>
                           <p>{tr(d.description)}</p>
                           <div className="worker-model">
                             <CpuIcon size={15} />

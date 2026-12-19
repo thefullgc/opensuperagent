@@ -126,9 +126,13 @@ export function AdapterSettings({
 }) {
   useLocale();
   const [selected, setSelected] = useState<AdapterId>(initial ?? "github");
-  useEffect(() => {
+  // Adjusting state during render (instead of an effect) avoids a cascading
+  // render while keeping the tab in sync when the parent changes `initial`.
+  const [prevInitial, setPrevInitial] = useState(initial);
+  if (initial !== prevInitial) {
+    setPrevInitial(initial);
     if (initial) setSelected(initial);
-  }, [initial]);
+  }
   const body = (
     <>
       <div className="tab-bar">

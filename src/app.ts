@@ -89,14 +89,20 @@ export class App {
   private pumpTimer: NodeJS.Timeout | null = null;
   private stopping = false;
   private pendingPumps = new Set<Promise<void>>();
-  private lastPumpError: { summary: string; count: number; lastEmitAt: number } | null =
-    null;
+  private lastPumpError: {
+    summary: string;
+    count: number;
+    lastEmitAt: number;
+    lastSeenAt: number;
+  } | null = null;
 
   /**
    * The pump runs every ~400ms, so an error that repeats every tick (for
    * example a broken provider config) would flood the journal. Emit the
    * first occurrence immediately, then suppress identical repeats and
-   * re-report at most once every 30s with a repeat count.
+   * re-report at most once every 30s with a repeat count. When the same
+   * error reappears only after a quiet gap, the earlier incident is over:
+   * report it as a fresh occurrence instead of inflating the old count.
    */
   private emitPumpError(error: unknown): void {
     const summary = this.settings.redact(String(error));
@@ -104,6 +110,14 @@ export class App {
     const last = this.lastPumpError;
     if (last && last.summary === summary) {
       last.count += 1;
+      const freshIncident = now - last.lastSeenAt > 10_000;
+      last.lastSeenAt = now;
+      if (freshIncident) {
+        last.count = 1;
+        last.lastEmitAt = now;
+        this.events.emit({ scope: "system", kind: "error", summary });
+        return;
+      }
       if (now - last.lastEmitAt < 30_000) return;
       this.events.emit({
         scope: "system",
@@ -113,7 +127,7 @@ export class App {
       last.lastEmitAt = now;
       return;
     }
-    this.lastPumpError = { summary, count: 1, lastEmitAt: now };
+    this.lastPumpError = { summary, count: 1, lastEmitAt: now, lastSeenAt: now };
     this.events.emit({ scope: "system", kind: "error", summary });
   }
 

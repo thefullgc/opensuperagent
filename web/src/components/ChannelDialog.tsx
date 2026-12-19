@@ -1,5 +1,5 @@
 import { t as tr, useLocale } from "../i18n";
-import { useEffect, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import {
   CheckCircleIcon,
   CircleNotchIcon,
@@ -71,13 +71,23 @@ export function ChannelDialog({
   const [notice, setNotice] = useState("");
   const [confirming, setConfirming] = useState(false);
 
-  useEffect(() => {
-    if (!open) return;
-    setDraft(draftFrom(existing, presetType));
-    setError("");
-    setNotice("");
-    setConfirming(false);
-  }, [open, existing, presetType]);
+  // Reset the draft when the dialog opens or the target channel changes.
+  // Adjusting state during render (instead of an effect) avoids a cascading
+  // render and flashes of stale content.
+  const [prevReset, setPrevReset] = useState({ open, existing, presetType });
+  if (
+    open !== prevReset.open ||
+    existing !== prevReset.existing ||
+    presetType !== prevReset.presetType
+  ) {
+    setPrevReset({ open, existing, presetType });
+    if (open) {
+      setDraft(draftFrom(existing, presetType));
+      setError("");
+      setNotice("");
+      setConfirming(false);
+    }
+  }
 
   const isEdit = !!existing;
   const targetLabel =

@@ -242,3 +242,42 @@ it("exposes operational health through /api/system", async () => {
     await h.close();
   }
 });
+
+it("settles an interrupted Router run instead of spinning when the session cannot open", async () => {
+  const h = temporaryApp(() => async () => {
+    throw new Error("provider config broken");
+  });
+  try {
+    await h.app.start();
+    // Simulate a crashed turn: a pending run with the input already accepted,
+    // no pending inbox entries — the state crash recovery produces.
+    const submitted = h.app.submitConsole({ text: "interrupted work" });
+    const session = h.app.sessions.ensureSession("router");
+    const run = h.app.store.runs.create(session.id);
+    h.app.store.inbox.bindToRun(
+      [h.app.store.inbox.listPending("router")[0]!.id],
+      run.id,
+    );
+
+    for (let i = 0; i < 5; i++) await h.app.pump();
+
+    assert.equal(h.app.store.runs.get(run.id)!.status, "failed");
+    assert.equal(h.app.store.inbox.listPending("router").length, 0);
+    const replies = h.app.store.deliveries
+      .listByTarget("console", submitted.trigger.threadId ?? submitted.trigger.id)
+      .filter((d) => d.content.includes("provider config broken"));
+    assert.equal(replies.length, 1);
+
+    // Once settled, further pumps must not keep erroring on the dead run.
+    const errorsBefore = h.app.events
+      .list("system", 100)
+      .filter((e) => e.kind === "error").length;
+    for (let i = 0; i < 3; i++) await h.app.pump();
+    const errorsAfter = h.app.events
+      .list("system", 100)
+      .filter((e) => e.kind === "error").length;
+    assert.equal(errorsAfter, errorsBefore);
+  } finally {
+    await h.close();
+  }
+});

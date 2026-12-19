@@ -98,10 +98,24 @@ export class RouterLoop {
         // every pump tick would spin forever while the user only sees
         // "Router is processing", so fail the pending inputs visibly instead.
         const reason = error instanceof Error ? error.message : String(error);
+        // An active-but-idle run is a crashed/interrupted turn awaiting
+        // recovery. Its accepted inputs are invisible to listPending, so
+        // strand them nowhere: settle the run and fail those inputs too,
+        // otherwise the loop spins on the same run forever.
+        const session = this.store.sessions.getByOwner("router");
+        const active = session
+          ? this.store.runs.findActive(session.id)
+          : null;
+        const stranded = active
+          ? this.store.inbox.listAccepted(active.id)
+          : [];
         this.failInputsVisibly(
-          pending,
+          [...pending, ...stranded],
           `Router 无法启动（配置错误）：${reason.slice(0, 300)}。请检查 Provider 与模型设置后重新发送。\nRouter could not start (configuration error): ${reason.slice(0, 300)}. Check provider/model settings, then resend.`,
         );
+        if (active) {
+          this.store.runs.transition(active.id, active.status, "failed");
+        }
         throw error;
       }
 
