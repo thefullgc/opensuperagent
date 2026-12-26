@@ -60,15 +60,7 @@ export function AboutDialog({
               <CpuIcon size={13} />
               {tr("about.runtime")}
             </dt>
-            <dd>
-              {info ? (
-                <>
-                  {info.agent} · {info.listen}
-                </>
-              ) : (
-                "…"
-              )}
-            </dd>
+            <dd>{info?.agent ?? "…"}</dd>
           </div>
         </dl>
         <p className="about-footnote">{tr("about.footnote")}</p>

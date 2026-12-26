@@ -24,6 +24,8 @@ cd opensuperagent
 docker compose up -d --build
 ```
 
+Compose binds to `127.0.0.1:7420` on the host by default. Set `OPENSUPERAGENT_HOST_IP` and `OPENSUPERAGENT_HOST_PORT` in the repository root’s `.env` file to override it. Create the owner account locally and configure an HTTPS reverse proxy before exposing the service.
+
 **Run the prebuilt image** (requires access to the GHCR image)
 
 ```sh

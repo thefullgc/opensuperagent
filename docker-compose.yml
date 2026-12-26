@@ -4,7 +4,7 @@ services:
     container_name: opensuperagent
     restart: unless-stopped
     ports:
-      - "127.0.0.1:7420:7420"
+      - "${OPENSUPERAGENT_HOST_IP:-127.0.0.1}:${OPENSUPERAGENT_HOST_PORT:-7420}:7420"
     environment:
       OPENSUPERAGENT_DATA_ROOT: /data
       # Set a strong admin token when exposing beyond loopback:

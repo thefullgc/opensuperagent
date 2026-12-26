@@ -706,7 +706,7 @@ export const en: Record<string, string> = {
   "system.noRecentErrors": "No errors in the last hour.",
   "system.notConfigured": "not configured",
   "system.instance": "Instance information",
-  "system.listen": "Listen address",
+  "system.listen": "Server bind address",
   "system.loading": "Loading",
   "system.loadingSettings": "Loading configuration…",
   "system.modeLlm": "Pizza · Model powered",

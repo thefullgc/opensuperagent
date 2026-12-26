@@ -26,6 +26,8 @@ cd opensuperagent
 docker compose up -d --build
 ```
 
+Compose 默认绑定宿主机的 `127.0.0.1:7420`。可在仓库根目录的 `.env` 中设置 `OPENSUPERAGENT_HOST_IP` 和 `OPENSUPERAGENT_HOST_PORT`。对外开放前，请先在本机创建管理员账户，并配置 HTTPS 反向代理。
+
 **使用预构建镜像**（需 GHCR 镜像可用）
 
 ```sh

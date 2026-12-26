@@ -706,7 +706,7 @@ export const zh: Record<string, string> = {
   "system.noRecentErrors": "最近一小时无错误。",
   "system.notConfigured": "未配置",
   "system.instance": "实例信息",
-  "system.listen": "监听地址",
+  "system.listen": "服务监听地址",
   "system.loading": "读取中",
   "system.loadingSettings": "正在读取配置…",
   "system.modeLlm": "Pizza · 模型驱动",
