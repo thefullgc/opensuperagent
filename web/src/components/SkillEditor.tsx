@@ -1,7 +1,7 @@
 import { t as tr, useLocale } from "../i18n";
 import { useEffect, useState, type FormEvent } from "react";
 import { FloppyDiskIcon, BooksIcon } from "@phosphor-icons/react";
-import { api } from "../api";
+import { api, type Overview } from "../api";
 import { Button } from "./ui/button";
 import {
   Dialog,
@@ -19,19 +19,31 @@ type Draft = {
 
 export function SkillEditor({
   skill,
+  definitions,
   open,
   onOpenChange,
   onSaved,
 }: {
   /** Null creates a new skill; otherwise the skill name to edit. */
   skill: string | null;
+  definitions: Overview["definitions"];
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onSaved: () => void;
 }) {
   useLocale();
   const editing = skill != null;
-  const [draft, setDraft] = useState<Draft>({ name: "", description: "", body: "" });
+  const [assigned, setAssigned] = useState<string[]>();
+  const workers =
+    assigned ??
+    definitions
+      .filter((d) => skill && d.skills.includes(skill))
+      .map((d) => d.id);
+  const [draft, setDraft] = useState<Draft>({
+    name: "",
+    description: "",
+    body: "",
+  });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -65,6 +77,7 @@ export function SkillEditor({
       await api.saveSkill(draft.name.trim(), {
         description: draft.description.trim(),
         body: draft.body,
+        workerIds: assigned,
       });
       onOpenChange(false);
       onSaved();
@@ -96,7 +109,7 @@ export function SkillEditor({
               <input
                 required
                 maxLength={80}
-                pattern="[a-zA-Z0-9_-]+"
+                pattern="[a-zA-Z0-9_\-]+"
                 disabled={editing}
                 value={draft.name}
                 onChange={(e) => setDraft({ ...draft, name: e.target.value })}
@@ -109,7 +122,9 @@ export function SkillEditor({
                 required
                 maxLength={2000}
                 value={draft.description}
-                onChange={(e) => setDraft({ ...draft, description: e.target.value })}
+                onChange={(e) =>
+                  setDraft({ ...draft, description: e.target.value })
+                }
               />
             </label>
             <label>
@@ -122,8 +137,31 @@ export function SkillEditor({
                 placeholder={tr("skills.field.bodyPlaceholder")}
               />
             </label>
+            <fieldset className="agent-checks">
+              <legend>{tr("workers.mount")}</legend>
+              {definitions.map((d) => (
+                <label className="check-row" key={d.id}>
+                  <input
+                    type="checkbox"
+                    checked={workers.includes(d.id)}
+                    onChange={(e) =>
+                      setAssigned(
+                        e.target.checked
+                          ? [...workers, d.id]
+                          : workers.filter((id) => id !== d.id),
+                      )
+                    }
+                  />
+                  {d.id}
+                </label>
+              ))}
+            </fieldset>
             <div className="dialog-actions">
-              <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => onOpenChange(false)}
+              >
                 {tr("shell.cancel")}
               </Button>
               <Button type="submit" disabled={busy}>

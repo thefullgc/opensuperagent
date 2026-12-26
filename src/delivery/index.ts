@@ -58,7 +58,19 @@ export class DeliveryService {
     content: string;
     idempotencyKey: string;
   }): Delivery {
-    const delivery = this.store.deliveries.insert(input);
+    // A schedule is a trigger, not a transport. Keep a durable console copy
+    // even when the optional notification to an existing conversation fails.
+    const delivery = this.store.deliveries.insert(
+      input.channel === "schedule" ? { ...input, channel: "console" } : input,
+    );
+    if (input.channel === "schedule") {
+      const route = this.store.db.prepare(`SELECT t.id, t.source FROM schedule_runs r
+        JOIN threads t ON t.id=r.notify_thread WHERE r.trigger_id=?`).get(input.target);
+      if (route) this.store.deliveries.insert({
+        channel: String(route.source), target: String(route.id), content: input.content,
+        idempotencyKey: `notify:${input.idempotencyKey}`,
+      });
+    }
     this.options.onEnqueue?.();
     return delivery;
   }

@@ -21,7 +21,7 @@ import { mcpCommand } from "../worker/mcp-command.js";
 import { subtaskCommand } from "../worker/subtask-command.js";
 import { validateWorkerTools } from "../worker/definition.js";
 import { validateToolArguments } from "../llm/tool-validation.js";
-import { workerCliGuard } from "./native-worker-tools.js";
+import { skillGuide, workerCliGuard } from "./native-worker-tools.js";
 import type { ShellExecutor } from "../execution/backend/types.js";
 import type { McpManager } from "../mcp/manager.js";
 import type { RuntimeHooks } from "../runtime/hooks.js";
@@ -186,6 +186,7 @@ export function createPizzaFacadeFactory(deps: {
     const skills = task
       ? pizza.loadSkillsFromDir({ dir: deps.paths.taskSkills(owner), source: "task" })
       : { skills: [], diagnostics: [] };
+    const guide = definition?.tools.includes("_skill") ? skillGuide(skills.skills) : "";
     const checkCli = task ? workerCliGuard(workDir, skills.skills, allowShell) : undefined;
 
     const agentDir = join(dirname(session.eventsPath), "agent");
@@ -369,6 +370,27 @@ export function createPizzaFacadeFactory(deps: {
     }
     controlTools.forEach((tool) => guardTool(tool));
 
+    // Pizza rebuilds the prompt from the loader before every turn. Updating
+    // facade.systemPrompt alone would restore the original grants on refresh.
+    let runPrompt = (opening.systemPrompt || systemPrompt || "") + guide;
+    const settingsManager = pizzaSessionSettings(pizza);
+    class RunResources extends pizza.DefaultResourceLoader {
+      override getSystemPrompt() { return runPrompt; }
+    }
+    const resourceLoader = new RunResources({
+        cwd: workDir, agentDir, settingsManager, isMainAgent: false,
+        systemPrompt: runPrompt,
+        noExtensions: true,
+        noBuiltinExtensions: true,
+        noSkills: true,
+        skillsOverride: () => skills,
+        noBuiltinSkills: true,
+        noPromptTemplates: true,
+        noThemes: true,
+        noContextFiles: true,
+    });
+    await resourceLoader.reload();
+
     const created = await createSessionWithCleanup(pizza, {
       cwd: workDir,
       agentDir,
@@ -382,7 +404,7 @@ export function createPizzaFacadeFactory(deps: {
       // not survive createSessionFacade: it reloads settings from storage, and
       // the in-memory constructor value was never written there, so the
       // default comes back. Overrides are reapplied after that reload.
-      settingsManager: pizzaSessionSettings(pizza),
+      settingsManager,
       // Only the shell fallback enters operations.exec. Underscore commands,
       // including _submit_result, stay inside Pizza and do not see this hook.
       // options.env is dropped: the executor chooses the environment.
@@ -403,17 +425,7 @@ export function createPizzaFacadeFactory(deps: {
             },
           }
         : undefined,
-      resourceLoaderOptions: {
-        systemPrompt: opening.systemPrompt || systemPrompt || "",
-        noExtensions: true,
-        noBuiltinExtensions: true,
-        noSkills: true,
-        skillsOverride: () => skills,
-        noBuiltinSkills: true,
-        noPromptTemplates: true,
-        noThemes: true,
-        noContextFiles: true,
-      },
+      resourceLoader,
       model,
       thinkingLevel: initialThinking,
       tools,
@@ -558,10 +570,10 @@ export function createPizzaFacadeFactory(deps: {
         budgetExhausted = false;
         // Snapshot credentials and model once per Run, including reused sessions.
         const spec = deps.resolveRun(session);
-        facade.systemPrompt =
-          spec.systemPrompt ||
+        runPrompt =
+          (spec.systemPrompt && spec.systemPrompt + guide) ||
           (isRouter ? deps.routerSystemPrompt?.() : undefined) ||
-          facade.systemPrompt;
+          runPrompt;
         const { model: runModel, thinkingLevel } = resolveModel();
         facade.setModel(runModel, thinkingLevel);
         activeRunId = active.id;

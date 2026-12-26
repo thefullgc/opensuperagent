@@ -2,7 +2,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { z } from "zod";
 import type { App } from "../app.js";
 import { HttpError } from "../channels/http.js";
-import { parseCron } from "../schedule/cron.js";
+import { parseCron, nextRunAt } from "../schedule/cron.js";
 import type { ConsoleView } from "./console-view.js";
 
 type JsonResponder = (
@@ -21,6 +21,7 @@ const RepoInput = z.object({
 });
 
 const ScheduleInput = z.object({
+  notifyThread: z.string().min(1).max(512).nullable().optional(),
   cron: z.string().trim().min(1).max(100),
   objective: z.string().trim().min(1).max(4000),
   enabled: z.boolean().default(true),
@@ -29,6 +30,7 @@ const ScheduleInput = z.object({
 });
 
 const McpServerInput = z.object({
+  workerIds: z.array(z.string().min(1)).optional(),
   name: z.string().trim().min(1).max(100),
   transport: z.enum(["stdio", "http"]),
   enabled: z.boolean().default(true),
@@ -41,12 +43,33 @@ const McpServerInput = z.object({
   allowedTools: z.array(z.string().trim().min(1).max(200)).max(200).default([]),
 });
 
+// Editors list active workers only. Removing a service also revokes dormant
+// references so a future connection with the same ID cannot inherit them.
+export function assignCapability(
+  app: App, field: "skills" | "mcpServers", id: string,
+  workerIds: string[], removing = false,
+) {
+  const requested = new Set(workerIds);
+  for (const { spec, active } of app.store.catalog.listDefinitions()) {
+    if (!active && !removing) continue;
+    const grant = requested.delete(spec.id);
+    const current = spec[field] ?? [];
+    if (current.includes(id) === grant) continue;
+    const next = grant ? [...current, id] : current.filter((value) => value !== id);
+    const limit = field === "skills" ? 40 : 20;
+    if (next.length > limit) throw new HttpError(400, spec.id + " exceeds the limit for " + field);
+    const tools = field === "skills" && grant && !spec.tools.includes("_skill")
+      ? [...spec.tools, "_skill"] : spec.tools;
+    app.store.catalog.upsertDefinition({ ...spec, [field]: next, tools }, active);
+  }
+  if (requested.size) throw new HttpError(400, "Unknown or inactive worker");
+}
+
 /**
  * Modular route handler for Phase 1 & Phase 2 extensions:
  * - /api/repos (Git repository registry & sync)
  * - /api/schedules (DB-backed cron schedules CRUD + Run Now)
  * - /api/mcp/servers (MCP server CRUD + probe + reconnect)
- * - /api/tasks/:id/dag (Multi-worker DAG read model)
  * - /api/metrics & /api/system/gc (Observability, cost & retention GC)
  *
  * Returns true if the request was handled.
@@ -74,15 +97,17 @@ export async function handleExtensionRoutes(ctx: {
     return true;
   }
 
-  // --- Task DAG ---
-  if (method === "GET" && /^\/api\/tasks\/[^/]+\/dag$/.test(path)) {
-    const id = decodeURIComponent(path.split("/")[3]!);
-    const dag = app.store.tasks.getDag(id);
-    if (!dag) {
-      json(res, 404, { error: "not found" });
-      return true;
+  if (method === "GET" && /^\/api\/tasks\/[^/]+\/changes$/.test(path)) {
+    const task = app.store.tasks.get(path.split("/")[3]!);
+    if (!task?.repoId) throw new HttpError(404, "No repository workspace for this task");
+    const base = task.metadata?.baseCommit;
+    try {
+      const result = await app.workspaces.changes(task.workspacePath,
+        typeof base === "string" && /^[a-f0-9]{40,64}$/.test(base) ? base : "HEAD");
+      json(res, 200, result);
+    } catch {
+      throw new HttpError(409, "Workspace unavailable or diff exceeds the 1 MiB preview limit");
     }
-    json(res, 200, dag);
     return true;
   }
 
@@ -170,7 +195,16 @@ export async function handleExtensionRoutes(ctx: {
 
   // --- Schedules ---
   if (method === "GET" && path === "/api/schedules") {
-    json(res, 200, { schedules: app.store.schedules.list() });
+    const now = new Date();
+    const schedules = app.store.schedules.list().map((row) => ({
+      ...row,
+      nextRunAt: row.enabled ? nextRunAt(parseCron(row.cron), now)?.toISOString() ?? null : null,
+      history: app.store.schedules.history(row.id),
+    }));
+    const targets = app.store.db.prepare(`SELECT id, source FROM threads WHERE
+      source IN ('feishu','discord','telegram') AND status='active'
+      ORDER BY updated_at DESC LIMIT 100`).all();
+    json(res, 200, { schedules, targets, ready: app.agentMode === "llm" });
     return true;
   }
   if (
@@ -187,13 +221,20 @@ export async function handleExtensionRoutes(ctx: {
         err instanceof Error ? err.message : "Invalid cron expression",
       );
     }
-    if (body.definition && !app.store.catalog.getDefinition(body.definition)) {
+    if (body.definition && !app.store.catalog.listActiveDefinitions().some((d) => d.id === body.definition)) {
       throw new HttpError(400, `Unknown worker definition: ${body.definition}`);
     }
     if (body.repoId && !app.store.repositories.get(body.repoId)) {
       throw new HttpError(400, `Unknown repository: ${body.repoId}`);
     }
+    if (body.notifyThread) {
+      const thread = app.store.threads.get(body.notifyThread);
+      if (!thread || thread.status !== "active" ||
+          !["feishu", "discord", "telegram"].includes(thread.source))
+        throw new HttpError(400, "Choose an active notification conversation");
+    }
     const schedule = app.store.schedules.upsert({
+      notifyThread: body.notifyThread ?? null,
       id,
       cron: body.cron,
       objective: body.objective,
@@ -234,6 +275,8 @@ export async function handleExtensionRoutes(ctx: {
     /^\/api\/schedules\/[a-zA-Z0-9_-]{1,60}\/run$/.test(path)
   ) {
     const id = path.split("/")[3]!;
+    if (app.agentMode === "unconfigured") throw new HttpError(409, "Configure a model first");
+    if (app.store.schedules.hasOpenRun(id)) throw new HttpError(409, "Previous run is still open");
     const ok = app.scheduler.triggerNow(id);
     if (!ok) {
       json(res, 404, { error: "Schedule not found" });
@@ -257,8 +300,11 @@ export async function handleExtensionRoutes(ctx: {
     /^\/api\/mcp\/servers\/[a-zA-Z0-9_-]{1,60}$/.test(path)
   ) {
     const id = path.split("/")[4]!;
-    const body = McpServerInput.parse(await readJson(req));
-    app.settings.saveMcpServer({ id, ...body });
+    const { workerIds, ...body } = McpServerInput.parse(await readJson(req));
+    app.store.transaction(() => {
+      if (workerIds) assignCapability(app, "mcpServers", id, workerIds);
+      app.settings.saveMcpServer({ id, ...body });
+    });
     app.mcp.reconcile();
     app.events.emit({
       scope: "system",
@@ -276,7 +322,10 @@ export async function handleExtensionRoutes(ctx: {
     /^\/api\/mcp\/servers\/[a-zA-Z0-9_-]{1,60}$/.test(path)
   ) {
     const id = path.split("/")[4]!;
-    app.settings.deleteMcpServer(id);
+    app.store.transaction(() => {
+      assignCapability(app, "mcpServers", id, [], true);
+      app.settings.deleteMcpServer(id);
+    });
     app.mcp.reconcile();
     app.events.emit({
       scope: "system",

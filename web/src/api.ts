@@ -39,17 +39,6 @@ export interface Task {
   source: string;
   runCount: number;
 }
-export interface TaskDependency {
-  taskId: string;
-  dependsOnTaskId: string;
-  condition: "completed" | "settled";
-  createdAt: string;
-}
-export interface TaskDag {
-  rootTaskId: string;
-  tasks: Task[];
-  edges: TaskDependency[];
-}
 export interface RepositoryInfo {
   id: string;
   name: string;
@@ -63,12 +52,26 @@ export interface RepositoryInfo {
   updatedAt: string;
 }
 export interface ScheduleInfo {
+  nextRunAt?: string | null;
+  history?: {
+    triggerId: string;
+    manual: number;
+    firedAt: string;
+    taskId: string | null;
+    worker: string | null;
+    status: TaskStatus | "replied";
+    notice: string | null;
+    delivery: string | null;
+    notification: string | null;
+    notificationError: string | null;
+  }[];
   id: string;
   cron: string;
   objective: string;
   enabled: boolean;
   definition: string | null;
   repoId: string | null;
+  notifyThread: string | null;
   lastFiredAt: string | null;
   source: "config" | "db";
   createdAt: string;
@@ -130,7 +133,6 @@ export interface MetricsInfo {
     completed: number;
     failed: number;
     cancelled: number;
-    blockedByDag: number;
     subtasks: number;
   };
   mcp: {
@@ -306,9 +308,6 @@ export interface TaskFlow {
     createdAt: string;
   }[];
   subtasks?: Task[];
-  dependencies?: TaskDependency[];
-  dependents?: TaskDependency[];
-  dag?: TaskDag | null;
 }
 export interface HealthQueue {
   pending: number;
@@ -502,7 +501,7 @@ export const api = {
     ),
   skillDetail: (name: string) =>
     req<SkillDetail>(`/api/skills/${encodeURIComponent(name)}`),
-  saveSkill: (name: string, skill: { description: string; body: string }) =>
+  saveSkill: (name: string, skill: { description: string; body: string; workerIds?: string[] }) =>
     req<{ skills: Skill[] }>(`/api/skills/${encodeURIComponent(name)}`, {
       method: "PUT",
       body: JSON.stringify(skill),
@@ -563,6 +562,8 @@ export const api = {
     }>(`/api/settings/adapters/${id}/test`, { method: "POST", body: "{}" }),
   overview: () => req<Overview>("/api/overview"),
   routerTrace: (id: string, signal?: AbortSignal) => req<RouterTrace>(`/api/router/runs/${encodeURIComponent(id)}`, { signal }),
+  changes: (id: string) =>
+    req<{ status: string; diff: string; base: string }>(`/api/tasks/${encodeURIComponent(id)}/changes`),
   flow: (id: string) =>
     req<TaskFlow>(`/api/tasks/${encodeURIComponent(id)}/flow`),
   skill: (name: string) =>
@@ -631,8 +632,8 @@ export const api = {
     req<{ entries: ChatEntry[]; routerActive: boolean }>(
       `/api/console/chat?offset=${offset}`,
     ),
-  createTask: (text: string) =>
-    req("/api/tasks", { method: "POST", body: JSON.stringify({ text }) }),
+  createTask: (text: string, definition?: string) =>
+    req("/api/tasks", { method: "POST", body: JSON.stringify({ text, definition }) }),
   routerMessage: (text: string) =>
     req("/api/router/messages", {
       method: "POST",
@@ -648,7 +649,6 @@ export const api = {
   system: () => req<SystemInfo>("/api/system"),
   metrics: () => req<MetricsInfo>("/api/metrics"),
   runGc: () => req<RetentionReport>("/api/system/gc", { method: "POST", body: "{}" }),
-  taskDag: (id: string) => req<TaskDag>(`/api/tasks/${encodeURIComponent(id)}/dag`),
   repos: () => req<{ repositories: RepositoryInfo[] }>("/api/repos"),
   saveRepo: (
     id: string,
@@ -671,10 +671,11 @@ export const api = {
       `/api/repos/${encodeURIComponent(id)}/sync`,
       { method: "POST", body: "{}" },
     ),
-  schedules: () => req<{ schedules: ScheduleInfo[] }>("/api/schedules"),
+  schedules: () => req<{ schedules: ScheduleInfo[]; targets: { id: string; source: string }[]; ready: boolean }>("/api/schedules"),
   saveSchedule: (
     id: string,
     input: {
+      notifyThread?: string | null;
       cron: string;
       objective: string;
       enabled: boolean;
@@ -713,6 +714,7 @@ export const api = {
       headers?: Record<string, string>;
       timeoutMs?: number;
       allowedTools?: string[];
+      workerIds?: string[];
     },
   ) =>
     req<{ servers: McpServerInfo[]; status: McpServerLiveStatus[] }>(

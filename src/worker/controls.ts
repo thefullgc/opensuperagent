@@ -120,9 +120,21 @@ export class WorkerControls {
         taskResult,
       );
 
-      // Subtasks report back to their parent Task via TaskDagService instead
+      // Subtasks report back to their parent Task instead
       // of posting raw intermediate results directly to the external chat channel.
       if (task.parentTaskId) {
+        // A request for clarification is not terminal, but the lead still
+        // needs an actionable message or both workers can wait forever.
+        const parent = this.store.tasks.get(task.parentTaskId);
+        if (status === "waiting" && parent && !this.store.tasks.isTerminal(parent.status)) {
+          const question = this.store.triggers.insert({
+            source: "system", externalId: `question:${task.id}:${input.runId}:${input.toolCallId}`,
+            actorId: task.id, payloadRef: `subtask:${task.id}`, status: "routed",
+            preview: `Subtask ${task.id} needs input: ${input.notice}\n${input.summary}\nUse _subtask reply --id ${task.id} --text TEXT to answer. Ask the user if needed.`,
+          });
+          this.store.inbox.insertOrGet({ target: parent.id, triggerId: question.id });
+          if (parent.status === "waiting") this.store.tasks.transition(parent.id, "waiting", "pending");
+        }
         return null;
       }
 

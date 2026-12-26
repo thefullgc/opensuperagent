@@ -20,8 +20,8 @@ import { ensurePizzaRuntime } from "./session/pizza-agent.js";
 import { RouterTools, RouterLoop } from "./router/index.js";
 import { buildRouterSystemPrompt } from "./router/prompts.js";
 import { WorkerControls, WorkerLoop } from "./worker/index.js";
-import { buildWorkerPrompt } from "./worker/loop.js";
-import { TaskDagService } from "./worker/dag.js";
+import { buildWorkerPrompt, workerCapabilities } from "./worker/loop.js";
+import { notifyParent } from "./worker/notify-parent.js";
 import { readProjectContext } from "./worker/project-context.js";
 import { buildWatchdogSystemPrompt } from "./watchdog/index.js";
 import type { ModelSelection } from "./types.js";
@@ -87,7 +87,6 @@ export class App {
   readonly channelManager: ChannelManager;
   readonly hooks: RuntimeHooks;
   readonly mcp: McpManager;
-  readonly dag: TaskDagService;
   readonly retention: RetentionService;
   private readonly backend: ExecutionBackend;
   private readonly hasTestFacade: boolean;
@@ -181,9 +180,35 @@ export class App {
     });
     this.scheduler = new Scheduler(config.schedules, {
       submit: (input) => {
-        const res = this.submitExternal(input);
+        const result = this.store.transaction(() => {
+          const res = this.ingress.accept(input);
+          if (res.duplicate) return res;
+          const spec = input.payload as { scheduleId: string; firedFor: string; manual?: boolean };
+          const schedule = this.store.schedules.get(spec.scheduleId)!;
+          this.store.schedules.recordRun(res.trigger.id, schedule.id, !!spec.manual, spec.firedFor);
+          if (schedule.definition) {
+            // A pinned worker must never fall back to a different model-selected role.
+            this.store.inbox.markDone(res.inboxItemIds);
+            try {
+              this.routerTools.startTask({
+                sessionId: "schedule", toolCallId: res.trigger.id, runId: res.trigger.id,
+                triggerIds: [res.trigger.id], definition: schedule.definition,
+                objective: schedule.objective, repoId: schedule.repoId,
+              });
+            } catch (error) {
+              const reason = this.settings.redact(String(error)).slice(0, 500);
+              this.store.db.prepare("UPDATE schedule_runs SET error=? WHERE trigger_id=?")
+                .run(reason, res.trigger.id);
+              this.delivery.enqueue({
+                channel: "schedule", target: res.trigger.id,
+                content: `${schedule.id}: ${reason}`, idempotencyKey: `schedule-error:${res.trigger.id}`,
+              });
+            }
+          }
+          return res;
+        });
         this.requestPump();
-        return res;
+        return result;
       },
       events: this.events,
       store: this.store,
@@ -195,9 +220,6 @@ export class App {
       ),
     };
     this.mcp = new McpManager(this.settings, this.events, this.hooks);
-    this.dag = new TaskDagService(this.store, this.events, () =>
-      this.requestPump(),
-    );
     this.delivery = new DeliveryService(
       this.store,
       (delivery, error) =>
@@ -239,6 +261,9 @@ export class App {
       this.backend.shell(),
     );
 
+    const onTaskSettled = (id: string) => {
+      if (notifyParent(this.store, this.events, id)) this.requestPump();
+    };
     this.routerTools = new RouterTools(
       this.store,
       this.paths,
@@ -258,13 +283,13 @@ export class App {
           const repo = this.store.repositories.get(repoId);
           return repo?.authMode === "ssh" ? { sshKey: secret } : { token: secret };
         },
-        onTaskSettled: (taskId) => this.dag.onTaskSettled(taskId),
+        onTaskSettled,
       },
     );
     this.workerControls = new WorkerControls(
       this.store,
       this.delivery,
-      (taskId) => this.dag.onTaskSettled(taskId),
+      onTaskSettled,
     );
 
     const deps = {
@@ -316,6 +341,7 @@ export class App {
       config.instance.max_active_tasks,
       this.paths,
       (message) => this.settings.redact(message),
+      () => this.mcp.labels(),
     );
     this.watchdogLoop = new WatchdogLoop(
       this.store,
@@ -371,6 +397,11 @@ export class App {
     if (migrated > 0)
       console.log(`[recover] migrated ${migrated} legacy worker definitions`);
 
+    for (const task of this.store.tasks.listOpen()) {
+      for (const child of this.store.tasks.listChildren(task.id)) {
+        if (this.store.tasks.isTerminal(child.status)) notifyParent(this.store, this.events, child.id);
+      }
+    }
     const ops = this.runner.recoverIncomplete();
     if (ops > 0) console.log(`[recover] finalized ${ops} operations`);
 
@@ -455,15 +486,33 @@ export class App {
     this.wakeTimer.unref();
   }
 
+  private submitToWorker(text: string, definition: string): IngressResult {
+    return this.store.transaction(() => {
+      const result = this.console.submit({ text });
+      const trigger = result.trigger.id;
+      this.store.inbox.markDone(result.inboxItemIds);
+      const { taskId } = this.routerTools.startTask({
+        sessionId: "console", runId: trigger, toolCallId: trigger,
+        triggerIds: [trigger], objective: text, definition,
+      });
+      const item = this.store.inbox.findByTargetTrigger(taskId, trigger)!;
+      return { ...result, decision: { kind: "tasks", taskIds: [taskId] },
+        inboxItemId: item.id, inboxItemIds: [item.id] };
+    });
+  }
+
   submitConsole(input: {
     text: string;
+    definition?: string;
     actorId?: string;
     taskId?: string | null;
     threadId?: string | null;
     steer?: boolean;
     stopTaskId?: string;
   }): IngressResult {
-    const result = this.console.submit(input);
+    const result = input.definition
+      ? this.submitToWorker(input.text, input.definition)
+      : this.console.submit(input);
     if (input.steer) {
       for (const taskId of routeTargetIds(result.decision))
         void this.sessions.get(taskId)?.abort("steer");
@@ -536,6 +585,7 @@ export class App {
       this.store.catalog.listActiveDefinitions(),
       this.config.router.instructions,
       this.store.repositories.list(),
+      this.mcp.labels(),
     );
   }
 
@@ -555,10 +605,7 @@ export class App {
         task.definition.systemPrompt,
         task.definition.skills,
         readProjectContext(task.workspacePath),
-        {
-          mcpServers: task.definition.mcpServers,
-          canSpawnSubtasks: task.definition.canSpawnSubtasks,
-        },
+        workerCapabilities(this.store, task.definition, this.mcp.labels()),
       ),
       selection: task.definition.modelSelection ?? null,
     };
@@ -719,7 +766,7 @@ export class App {
         completed.length > 0
       ) {
         // Chain another immediate pass while work is still flowing (e.g. Router
-        // just spawned a Task or a subtask just unlocked its downstream DAG).
+        // just spawned a Task or a subtask just reported back).
         this.requestPump(10);
       }
     } catch (err) {

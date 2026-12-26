@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { IngressInput } from "../types.js";
 import type { Store } from "../storage/index.js";
 import { parseCron, previousRunAt, type CronExpression } from "./cron.js";
@@ -79,6 +80,10 @@ export class Scheduler {
   private syncConfigToStore(): void {
     const store = this.deps.store;
     if (!store) return;
+    const ids = new Set(this.configSpecs.map((s) => s.id));
+    for (const row of store.schedules.list()) {
+      if (row.source === "config" && !ids.has(row.id)) store.schedules.delete(row.id);
+    }
     for (const spec of this.configSpecs) {
       const existing = store.schedules.get(spec.id);
       if (!existing || existing.source === "config") {
@@ -114,6 +119,8 @@ export class Scheduler {
       // were created (or before their last recorded firing).
       const durableFloor = Math.max(
         Date.parse(row.createdAt) || 0,
+        // A web edit (including resume) must not catch up a paused interval.
+        row.source === "db" ? Date.parse(row.updatedAt) || 0 : 0,
         row.lastFiredAt ? Date.parse(row.lastFiredAt) || 0 : 0,
       );
       const memFloor = this.lastDueById.get(spec.id) ?? 0;
@@ -146,7 +153,7 @@ export class Scheduler {
       : this.compiled.find((c) => c.spec.id === id)?.spec;
     if (!spec) return false;
     const nowIso = new Date().toISOString();
-    const externalId = `${spec.id}:manual:${Date.now()}`;
+    const externalId = `${spec.id}:manual:${randomUUID()}`;
     this.deps.submit({
       source: "schedule",
       externalId,
@@ -160,6 +167,9 @@ export class Scheduler {
       },
     });
     this.deps.store?.schedules.markFired(spec.id, nowIso);
+    this.lastDueById.set(spec.id, Date.parse(nowIso));
+    const compiled = this.compiled.find((entry) => entry.spec.id === spec.id);
+    if (compiled) compiled.lastDueMs = Date.parse(nowIso);
     this.deps.events?.emit({
       scope: "system",
       kind: "schedule",
@@ -179,6 +189,14 @@ export class Scheduler {
       entry.lastDueMs = dueMs;
       this.lastDueById.set(entry.spec.id, dueMs);
 
+      if (this.deps.store?.schedules.hasOpenRun(entry.spec.id)) {
+        this.deps.events?.emit({
+          scope: "system", kind: "schedule",
+          summary: `Skipped ${entry.spec.id}: previous run still open`,
+        });
+        this.deps.store.schedules.skipOverlapping(entry.spec.id, due.toISOString());
+        continue;
+      }
       const externalId = `${entry.spec.id}:${due.toISOString()}`;
       const result = this.deps.submit({
         source: "schedule",

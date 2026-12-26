@@ -27,6 +27,8 @@ import {
   CheckCircleIcon,
   CircleNotchIcon,
   CommandIcon,
+  ClockIcon,
+  GridFourIcon,
   CpuIcon,
   GearSixIcon,
   ListIcon,
@@ -86,9 +88,10 @@ const ProvidersPage = lazy(() =>
 const RouterPage = lazy(() =>
   import("./pages/RouterPage").then((module) => ({ default: module.RouterPage })),
 );
-const ExtensionsPage = lazy(() =>
-  import("./pages/ExtensionsPage").then((module) => ({
-    default: module.ExtensionsPage,
+const AutomationPage = lazy(() => import("./pages/AutomationPage").then((m) => ({default:m.AutomationPage})));
+const AppsPage = lazy(() =>
+  import("./pages/AppsPage").then((module) => ({
+    default: module.AppsPage,
   })),
 );
 const FlowCanvas = lazy(() =>
@@ -111,7 +114,8 @@ type Page =
   | "workers"
   | "skills"
   | "connections"
-  | "extensions"
+  | "apps"
+  | "schedules"
   | "providers"
   | "system";
 const pages: {
@@ -157,16 +161,22 @@ const pages: {
     group: "nav.groupCapabilities",
   },
   {
+    id: "apps",
+    label: "nav.apps",
+    icon: GridFourIcon,
+    group: "nav.groupCapabilities",
+  },
+  {
     id: "connections",
     label: "nav.connections",
     icon: PlugsConnectedIcon,
     group: "nav.groupCapabilities",
   },
   {
-    id: "extensions",
-    label: "nav.extensions",
-    icon: CommandIcon,
-    group: "nav.groupCapabilities",
+    id: "schedules",
+    label: "nav.automation",
+    icon: ClockIcon,
+    group: "nav.groupWorkspace",
   },
   {
     id: "providers",
@@ -177,6 +187,8 @@ const pages: {
 ];
 function initialPage(): Page {
   const hash = location.hash.slice(1);
+  if (hash === "extensions" || hash === "mcp") return "apps";
+  if (hash === "repos") return "schedules";
   return [...pages.map((p) => p.id), "system"].includes(hash)
     ? (hash as Page)
     : "overview";
@@ -264,6 +276,7 @@ function Shell({ onAuthLost }: { onAuthLost: () => void }) {
   const [connected, setConnected] = useState(false);
   const [selection, setSelection] = useState<Selection>(null);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [consoleWorker, setConsoleWorker] = useState("");
   const [editingWorker, setEditingWorker] = useState<
     { definition: WorkerDefinition | null } | undefined
   >(undefined);
@@ -350,6 +363,7 @@ function Shell({ onAuthLost }: { onAuthLost: () => void }) {
       }
     };
     const onHash = () => {
+      if (initialPage() !== "console") setConsoleWorker("");
       setPage(initialPage());
       setSidebarOpen(false);
       // Detail panels are page-scoped overlays: leaving the page closes them
@@ -782,6 +796,12 @@ function Shell({ onAuthLost }: { onAuthLost: () => void }) {
                               <RobotIcon size={26} />
                             </span>
                             <span className="worker-card-actions">
+                              <Button variant="ghost" size="sm"
+                                title={tr("workers.use", {v0:d.id})}
+                                aria-label={tr("workers.use", {v0:d.id})}
+                                onClick={()=>{setConsoleWorker(d.id);navigate("console")}}>
+                                <PaperPlaneTiltIcon/>
+                              </Button>
                               <Button
                                 type="button"
                                 variant="ghost"
@@ -853,8 +873,16 @@ function Shell({ onAuthLost }: { onAuthLost: () => void }) {
                               {d.skills.length}
                               {" "}{tr("workers.countSkillRefs")}
                             </span>
+                            <span>{d.mcpServers?.length??0} {tr("workers.appCount")}</span>
                           </div>
                           <div className="worker-skills">
+                            {d.mcpServers?.map(id=>{
+                              const app=settings?.mcpServers?.find(s=>s.id===id);
+                              return <span className="worker-app" key={"app-"+id}>
+                                <GridFourIcon size={12}/>{app?.name??id}
+                                {app&&!app.enabled&&" · "+tr("apps.disabled")}
+                              </span>
+                            })}
                             {d.skills.map((s) => (
                               <span key={s}>{s}</span>
                             ))}
@@ -936,22 +964,19 @@ function Shell({ onAuthLost }: { onAuthLost: () => void }) {
               )}
               {page === "console" && data && (
                 <ConsolePage
+                  initialWorker={consoleWorker}
                   data={data}
                   onTask={(id) => setSelection({ kind: "task", id })}
                   onChanged={() => void refresh()}
                 />
               )}
-              {page === "extensions" && (
-                <Suspense
-                  fallback={
-                    <div className="loading-state">{tr("shell.loading")}</div>
-                  }
-                >
-                  <ExtensionsPage
-                    data={data}
-                    notify={notify}
-                    onChanged={() => void refresh()}
-                  />
+              {(page === "apps" || page === "schedules") && (
+                <Suspense fallback={<div className="loading-state">{tr("shell.loading")}</div>}>
+                  {page === "apps" ? (
+                    <AppsPage data={data} notify={notify} onWorker={openWorker} onChanged={() => void refresh()} />
+                  ) : (
+                    <AutomationPage data={data} notify={notify} onTask={openTask} onChanged={() => void refresh()} />
+                  )}
                 </Suspense>
               )}
               {page === "providers" && (
@@ -1087,7 +1112,7 @@ function Shell({ onAuthLost }: { onAuthLost: () => void }) {
                       <BooksIcon />
                       <span>
                         <b>{s.name}</b>
-                        <small>Skill</small>
+                        <small>{tr("nav.skills")}</small>
                       </span>
                       <ArrowUpRightIcon />
                     </button>

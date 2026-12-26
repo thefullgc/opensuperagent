@@ -297,9 +297,6 @@ export class ConsoleView {
         return delivery ? [delivery] : [];
       }),
       subtasks: store.tasks.listChildren(id),
-      dependencies: store.tasks.listDependencies(id),
-      dependents: store.tasks.listDependents(id),
-      dag: store.tasks.getDag(id),
     };
   }
 
@@ -363,10 +360,6 @@ export class ConsoleView {
   metrics() {
     const { store } = this.app;
     const allTasks = store.tasks.list();
-    const blockedByDag = allTasks.filter(
-      (t) =>
-        t.status === "pending" && store.tasks.hasUnsatisfiedDependencies(t.id),
-    ).length;
     const mcpStatus = this.app.mcp.status();
     const schedules = store.schedules.list();
     const byTask = rows<{
@@ -402,7 +395,6 @@ export class ConsoleView {
         completed: allTasks.filter((t) => t.status === "completed").length,
         failed: allTasks.filter((t) => t.status === "failed").length,
         cancelled: allTasks.filter((t) => t.status === "cancelled").length,
-        blockedByDag,
         subtasks: allTasks.filter((t) => !!t.parentTaskId).length,
       },
       mcp: {

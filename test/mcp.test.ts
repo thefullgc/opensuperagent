@@ -1,10 +1,12 @@
+import { pizzaHarness, submitResultCall } from "./helpers/pizza.js";
+import { ApiServer } from "../src/api/server.js";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { mcpCommand } from "../src/worker/mcp-command.js";
 import { PolicyDeniedError } from "../src/runtime/hooks.js";
-import { temporaryApp, httpServer, jsonBody } from "./helpers/harness.js";
+import { temporaryApp, httpServer, jsonBody, eventually } from "./helpers/harness.js";
 
 const STDIO_SERVER_SCRIPT = `
 import readline from "node:readline";
@@ -262,4 +264,142 @@ describe("Phase 2 native MCP integration", () => {
       await remote.close();
     }
   });
+});
+
+it("assigns app access explicitly, rolls back invalid edits and revokes dormant grants on removal", async () => {
+  const h = temporaryApp();
+  await h.api.start();
+  try {
+    const catalog = h.app.store.catalog;
+    const [worker] = catalog.listActiveDefinitions();
+    assert.ok(worker);
+    const url = h.api.url + "/api/mcp/servers/fixture";
+    const save = (workerIds?: string[]) => fetch(url, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "Example", transport: "http", url: "https://example.com/mcp", workerIds }),
+    });
+    const assigned = () => catalog.getDefinition(worker.id)?.mcpServers?.includes("fixture");
+    assert.equal((await save([worker.id])).status, 200);
+    assert.equal((await save()).status, 200);
+    assert.equal(assigned(), true);
+    assert.equal((await save(["missing"])).status, 400);
+    assert.equal(assigned(), true);
+    assert.equal((await save([])).status, 200);
+    assert.equal(assigned(), false);
+    assert.equal((await save([worker.id])).status, 200);
+    catalog.setActive(worker.id, false);
+    assert.equal((await fetch(url, { method: "DELETE" })).status, 200);
+    assert.equal(assigned(), false);
+    assert.equal(catalog.listActiveDefinitions().some(d => d.id === worker.id), false);
+  } finally {
+    await h.close();
+  }
+});
+
+it("preserves masked app tokens only at the original endpoint", async () => {
+  const h = temporaryApp();
+  try {
+    const config = { id: "example", name: "Example", transport: "http", url: "https://example.com/mcp" };
+    const settings = h.app.settings;
+    settings.saveMcpServer({ ...config, headers: { Authorization: "Bearer test" } });
+    const edit = { ...config, headers: { Authorization: "" } };
+    assert.equal(settings.saveMcpServer(edit).headers.Authorization, "Bearer test");
+    assert.throws(() => settings.saveMcpServer({ ...edit, url: "https://other.example.com/mcp" }), /Re-enter/);
+    assert.equal(settings.mcpServer(config.id)?.url, config.url);
+  } finally {
+    await h.close();
+  }
+});
+
+it("runs a Worker with an API-mounted skill and app through the native Pizza CLI", async () => {
+  let round = 0;
+  const cli = (command: string) => ({ name: "cli", args: { command } });
+  const h = await pizzaHarness(() => {
+    round++;
+    if (round === 1) return {calls:[cli("_skill load --name project-notes"), cli("_mcp list --server notes")]};
+    if (round === 2) return {calls:[cli(`_mcp call --server notes --tool echo --json '{"text":"verified"}'`)]};
+    return {calls:[submitResultCall({outcome:"completed",notice:"Verified",summary:"Used notes"})]};
+  });
+  h.config.console.listen = "127.0.0.1:0";
+  const api=new ApiServer(h.app);
+  await api.start();
+  try {
+    const put = async (path:string, body:unknown) => {
+      const res=await fetch(api.url+"/api/"+path,{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+      assert.equal(res.status,200,await res.text());
+    };
+    const script=join(h.dir,"echo.mjs");
+    writeFileSync(script,STDIO_SERVER_SCRIPT);
+    await put("skills/project-notes",{description:"Collect verified project notes",body:"Use the notes service for evidence."});
+    await put("mcp/servers/notes",{name:"Team notebook",transport:"stdio",command:process.execPath,args:[script],allowedTools:["echo"]});
+    const spec={...h.app.store.catalog.getDefinition("docs")!,tools:["_read"],skills:["project-notes"],mcpServers:["notes"]};
+    await put("definitions/docs",spec);
+    const sent=await fetch(api.url+"/api/tasks",{method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({text:"Verify project notes",definition:"docs"})});
+    assert.equal(sent.status,201);
+    const result=await sent.json() as {decision:{taskIds:string[]}};
+    const id=result.decision.taskIds[0]!;
+    assert.equal(h.app.store.tasks.get(id)?.definition.id,"docs");
+    assert.equal(h.app.store.inbox.listPending("router").length,0);
+    await eventually(()=>h.app.events.list(id).filter(e=>e.kind==="tool_result").length===4);
+    const events=h.app.events.list(id).filter(e=>e.kind==="tool_result").map(e=>e.payload as any);
+    assert.equal(events.length,4);
+    assert.ok(events.every(e=>!e.isError),JSON.stringify(events.filter(e=>e.isError)).slice(0,700));
+    assert.match(JSON.stringify(h.requests[1].messages),/Use the notes service for evidence/);
+    assert.match(JSON.stringify(h.requests[2].messages),/echo:verified/);
+    assert.doesNotMatch(JSON.stringify(h.requests),/secret_admin/);
+    assert.equal(h.app.store.tasks.get(id)?.status,"completed");
+    assert.ok(h.app.events.list(id).some(e=>e.kind==="audit"&&(e.payload as any).target==="notes/echo"));
+    assert.match(JSON.stringify(h.requests[0].messages),/Collect verified project notes/);
+    assert.match(h.app.routerPrompt(),/project-notes/);
+    assert.match(h.app.routerPrompt(),/Team notebook/);
+    assert.match(JSON.stringify(h.requests[0].messages),/Team notebook/);
+  }finally{await api.stop();await h.close()}
+});
+
+it("applies reverse skill assignments, protects snapshots, and revokes live app access", async()=>{
+ const h=temporaryApp();
+ await h.api.start();
+ try{
+  const {store,settings}=h.app;
+  const change=(path:string,body?:unknown)=>fetch(h.api.url+"/api/"+path,{
+    method:body?"PUT":"DELETE",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)
+  });
+  const def=store.catalog.getDefinition("docs")!;
+  const skill={description:"Notes: weekly",body:"Original content",workerIds:["docs"]};
+  assert.equal((await change("skills/notes",skill)).status,200);
+  const worker=store.catalog.getDefinition("docs")!;
+  assert.ok(worker.skills.includes("notes"));
+  assert.equal((await change("skills/notes",{...skill,workerIds:["invalid"]})).status,400);
+  assert.ok(store.catalog.getDefinition("docs")!.skills.includes("notes"));
+  assert.equal((await change("definitions/docs",{...worker,mcpServers:["missing"]})).status,400);
+  assert.equal((await change("definitions/docs",{...worker,skills:["missing"]})).status,400);
+  settings.saveMcpServer({id:"notes",name:"Notes",transport:"http",url:"https://example.com/mcp"});
+  assert.equal((await change("definitions/docs",{...worker,mcpServers:["notes"]})).status,200);
+  const task=h.app.submitConsole({text:"Read notes",definition:"docs"}).decision;
+  assert.ok(task?.kind==="tasks");
+  const taskId=task.taskIds[0]!;
+  assert.equal((await change("skills/notes")).status,200);
+  assert.deepEqual(store.catalog.getDefinition("docs")!.skills,def.skills);
+  assert.ok(store.tasks.get(taskId)!.definition.skills.includes("notes"));
+  const cmd=mcpCommand({mcp:h.app.mcp,store,taskId,sessionId:"fixture",runId:()=>"fixture",allowedServerIds:["notes"]});
+  assert.equal((await change("definitions/docs",def)).status,200);
+  await assert.rejects(cmd.execute("revoked",{action:"list",server:"notes"}),/not permitted/);
+  assert.doesNotMatch(h.app.resolveRun({owner:taskId}).systemPrompt,/MCP servers mounted/);
+ }finally{await h.close()}
+});
+
+it("refreshes Router capabilities when a service is mounted during a session", async()=>{
+  const h=await pizzaHarness(()=>({text:"Checking roles"}));
+  try{
+    h.app.submitConsole({text:"Check available roles"});
+    await h.app.routerLoop.tick();
+    const def=h.app.store.catalog.getDefinition("docs")!;
+    h.app.settings.saveMcpServer({id:"project",name:"Team notebook",transport:"http",url:"https://example.com/mcp"});
+    h.app.store.catalog.upsertDefinition({...def,mcpServers:["project"]});
+    h.app.submitConsole({text:"Check the updated roles"});
+    await h.app.routerLoop.tick();
+    assert.match(JSON.stringify(h.requests.at(-1).messages),/Team notebook/);
+  }finally{await h.close()}
 });

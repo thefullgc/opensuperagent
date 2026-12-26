@@ -125,15 +125,6 @@ export interface Task {
   updatedAt: string;
 }
 
-export type DependencyCondition = "completed" | "settled";
-
-export interface TaskDependency {
-  taskId: string;
-  dependsOnTaskId: string;
-  condition: DependencyCondition;
-  createdAt: string;
-}
-
 export type RepoAuthMode = "none" | "token" | "ssh";
 
 export interface RepositoryRecord {
@@ -155,6 +146,7 @@ export interface ScheduleRecord {
   enabled: boolean;
   definition: string | null;
   repoId: string | null;
+  notifyThread: string | null;
   lastFiredAt: string | null;
   source: "config" | "db";
   createdAt: string;

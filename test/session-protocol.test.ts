@@ -449,3 +449,33 @@ async function eventually(predicate: () => boolean, timeout = 2_000): Promise<vo
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
 }
+
+it("only forwards app commands for a live sandbox run, without guest-supplied grants",async()=>{
+  const dir=mkdtempSync(join(tmpdir(),"osa-app-rpc-"));
+  const sock=join(dir,"rpc.sock");
+  let calls=0;
+  const server=new SessionServer("task_s",{
+    submitResult(){return {ok:true}},emitJournal(){},onFatal(){},
+    async appTool(input){
+      calls++;
+      assert.deepEqual(input.params,{action:"list",server:"notes"});
+      assert.ok(!("allowedServerIds" in input));
+      return {ok:true};
+    }
+  });
+  await server.listen(sock);
+  const link=new RpcLink(connect(sock),{onRequest:async()=>({}),onProtocolError(){}},"g");
+  link.start();
+  try{
+    await link.request("hello",{protocol:1,backend:"bwrap",taskId:"task_s"});
+    const input={runId:"active",toolCallId:"call",params:{action:"list",server:"notes"},allowedServerIds:["other"]};
+    await assert.rejects(link.request("task.app",input),/not active/);
+    const done=server.expectFinish("active").catch(()=>{});
+    assert.deepEqual(await link.request("task.app",input),{ok:true});
+    server.markAborted("active");
+    await assert.rejects(link.request("task.app",input),/not active/);
+    assert.equal(calls,1);
+    server.cancelFinish("active",new Error("done"));
+    await done;
+  }finally{link.close();server.close();rmSync(dir,{recursive:true,force:true})}
+});

@@ -125,3 +125,19 @@ function dayMatches(cron: CronExpression, date: Date): boolean {
     cron.daysOfWeek.includes(date.getUTCDay())
   );
 }
+
+/** First matching minute strictly after now, using the same day rules as previousRunAt. */
+export function nextRunAt(cron: CronExpression, now: Date): Date | null {
+  const midnight = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+  for (let day = midnight; day < midnight + 366 * 5 * DAY_MS; day += DAY_MS) {
+    if (!dayMatches(cron, new Date(day))) continue;
+    for (const hour of cron.hours) {
+      if (day + (hour + 1) * HOUR_MS <= now.getTime()) continue;
+      for (const minute of cron.minutes) {
+        const due = day + hour * HOUR_MS + minute * MINUTE_MS;
+        if (due > now.getTime()) return new Date(due);
+      }
+    }
+  }
+  return null;
+}

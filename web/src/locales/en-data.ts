@@ -1,6 +1,7 @@
 /** English translations for Chinese text that arrives at runtime
  * (worker and skill descriptions, provider presets, API payloads). */
 export const enData: Record<string, string> = {
+  "跨角色协作：根据任务目标和实际进展决定分工、调整计划并汇总交付。": "Coordinate specialists, adapt to new evidence and deliver a consolidated result.",
   "Git worktree 分支约定、提交信息与 PR 准备步骤。": "Git worktree conventions, commit messages and pull request preparation.",
   "先复现失败测试，再最小改动修复，最后确认全绿。": "Reproduce a failing test, apply the smallest fix and verify the result.",
   "分流与澄清：快速判断请求类型，必要时提问或建议交给 coding/research。": "Triage requests, clarify essential unknowns and recommend the right Worker.",

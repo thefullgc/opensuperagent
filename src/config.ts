@@ -127,6 +127,8 @@ const ConfigSchema = z.object({
       z.object({
         id: z.string().min(1),
         cron: z.string().min(1),
+        definition: z.string().min(1).optional(),
+        repoId: z.string().min(1).optional(),
         objective: z.string().min(1),
         enabled: z.boolean().default(true),
       }),

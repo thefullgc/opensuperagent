@@ -1,3 +1,5 @@
+import { z } from "zod";
+import { mcpCommand } from "../../../worker/mcp-command.js";
 import { type ChildProcess } from "node:child_process";
 import {
   chmodSync,
@@ -47,7 +49,17 @@ import {
 } from "./cgroup.js";
 import { MOVE_AND_EXEC, OUTPUT_FORWARD_LIMIT } from "./spawn.js";
 
+const appRequest = z.object({
+  runId: z.string().min(1),
+  toolCallId: z.string().min(1),
+  params: z.discriminatedUnion("action", [
+    z.object({action:z.literal("list"),server:z.string().optional()}),
+    z.object({action:z.literal("call"),server:z.string().min(1),tool:z.string().min(1),args:z.record(z.string(),z.unknown())}),
+  ]),
+});
+
 export interface SessionHostHooks {
+  appTool?(request: z.infer<typeof appRequest>, signal: AbortSignal): Promise<unknown>;
   submitResult(params: SubmitResultParams): Promise<unknown> | unknown;
   emitJournal(params: JournalParams): void;
   onFatal(reason: string): void;
@@ -123,6 +135,8 @@ export class SessionServer {
     });
   }
 
+  private readonly appCalls = new Map<string, AbortController>();
+
   expectFinish(runId: string): Promise<FinishedParams> {
     return new Promise((resolve, reject) => {
       this.finished.set(runId, { resolve, reject, settled: false });
@@ -146,6 +160,7 @@ export class SessionServer {
 
   markAborted(runId: string): void {
     if (runId) this.abortedRuns.add(runId);
+    this.appCalls.get(runId)?.abort();
   }
 
   wasAborted(runId: string): boolean {
@@ -164,6 +179,7 @@ export class SessionServer {
   }
 
   close(): void {
+    for (const call of this.appCalls.values()) call.abort();
     this.link?.close();
     this.link = undefined;
     this.server?.close();
@@ -222,6 +238,20 @@ export class SessionServer {
     switch (method) {
       case "router.tool":
         throw new ProtocolError(RpcCode.invalidRequest, "worker must not call router.tool");
+      case "task.app": {
+        const parsed = appRequest.safeParse(params);
+        if (!parsed.success || !this.hooks.appTool)
+          throw new ProtocolError(RpcCode.invalidParams, "invalid app request");
+        const {runId} = parsed.data;
+        if (this.abortedRuns.has(runId) || !this.finished.has(runId))
+          throw new ProtocolError(RpcCode.cancelled, "run is not active");
+        if (this.appCalls.has(runId))
+          throw new ProtocolError(RpcCode.invalidRequest, "app request already running");
+        const controller = new AbortController();
+        this.appCalls.set(runId,controller);
+        try { return await this.hooks.appTool(parsed.data,controller.signal); }
+        finally { this.appCalls.delete(runId); }
+      }
       case "task.submit_result": {
         const submit = parseSubmitResult(params);
         if (this.abortedRuns.has(submit.runId)) {
@@ -348,6 +378,18 @@ export class WorkerSession {
     const modelSock = join(this.sockDir, "model.sock");
     this.shellOverflow = false;
     this.server = new SessionServer(this.taskId, {
+      // Identity, grants and credentials stay on the host. The guest supplies only the action.
+      appTool: async ({runId,toolCallId,params},signal) => {
+        const {deps,session}=this.options;
+        const task=deps.store.tasks.get(this.taskId);
+        const run=deps.store.runs.findActive(session.id);
+        if (!deps.mcp || !task || deps.store.tasks.isTerminal(task.status) ||
+            run?.id !== runId || run.status !== "submitted")
+          throw new Error("App request outside an active task");
+        return mcpCommand({mcp:deps.mcp,store:deps.store,taskId:task.id,actorId:task.ownerId,
+          sessionId:session.id,runId:()=>runId,allowedServerIds:task.definition.mcpServers??[]})
+          .execute(toolCallId,params,signal);
+      },
       submitResult: (params) => this.options.deps.workerControls.submitResult(params),
       emitJournal: (params) => this.emitJournal(params),
       onFatal: (reason) => {
@@ -557,6 +599,7 @@ export class WorkerSession {
       sessionId: session.id,
       systemPrompt: this.options.systemPrompt ?? task.definition.systemPrompt,
       tools: task.definition.tools,
+      mcpServers: task.definition.mcpServers,
       allowShell: task.definition.cli?.allowShell ?? false,
       skillsDir: "/skills",
       workspace: "/work",

@@ -77,6 +77,15 @@ describe("Phase 1 production readiness", () => {
       const ctx = readProjectContext(task.workspacePath);
       assert.ok(ctx?.text.includes("Architecture brief"));
 
+      writeFileSync(join(task.workspacePath, "README.md"), "review this change\n");
+      const preview = await fetch(`${h.api.url}/api/tasks/${task.id}/changes`);
+      assert.equal(preview.status, 200);
+      assert.match((await preview.json() as {diff: string}).diff, /\+review this change/);
+      h.app.workspaces.syncRepoCache(h.app.store.repositories.get("sample")!);
+      assert.equal(execFileSync("git", ["branch", "--show-current"], {
+        cwd: task.workspacePath, encoding: "utf8",
+      }).trim(), task.branch);
+
       // Mark task completed & expired, then run GC via HTTP endpoint.
       h.app.store.tasks.complete(task.id, ["pending"], "completed", {
         outcome: "completed",

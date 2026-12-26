@@ -8,6 +8,7 @@ import {
   BooksIcon,
   CodeIcon,
   GitBranchIcon,
+  GridFourIcon,
   RobotIcon,
   PaperPlaneTiltIcon,
   StopIcon,
@@ -47,6 +48,7 @@ export function DetailPanel({
 }) {
   useLocale();
   const settings = useSettings();
+  const [changes, setChanges] = useState<{ id: string; text: string }>();
   const [flow, setFlow] = useState<TaskFlow | null>(null);
   const [skill, setSkill] = useState<SkillDetail | null>(null);
   const [error, setError] = useState("");
@@ -128,6 +130,11 @@ export function DetailPanel({
   const task = flow?.task;
   const terminal =
     task && ["completed", "failed", "cancelled"].includes(task.status);
+  const appCalls = flow?.journal.flatMap(event => {
+    const audit=event.payload as {kind?:string;target?:string;outcome?:string;detail?:string}|null;
+    if(event.kind!=="audit"||audit?.kind!=="mcp"||!audit.outcome||audit.outcome==="allowed") return [];
+    return [{event,audit}];
+  });
   const loadedSkills = flow?.journal.flatMap((event) => {
     // Journal events may carry a null payload (e.g. "assistant" entries);
     // keep the render resilient instead of crashing the whole panel.
@@ -263,16 +270,28 @@ export function DetailPanel({
                       </small>
                     </div>
                   </div>
+                  {(!!task.definition.mcpServers?.length || !!appCalls?.length) && (
+                    <div className="trace-step">
+                      <div className="trace-icon teal"><GridFourIcon/></div>
+                      <div>
+                        <h3>{tr("workers.appSnapshot")}</h3>
+                        <div className="tag-list">{task.definition.mcpServers?.map(id=><span key={id} className="tag">{id}</span>)}</div>
+                        {appCalls?.length ? appCalls.map(({event,audit})=>
+                          <p key={event.id}><code>{audit.target}</code>{" "}
+                            <small>{tr(audit.outcome==="approval_required"?"workers.approvalRequired":"workers."+audit.outcome)} · {time(event.createdAt)} {audit.detail}</small></p>
+                        ) : <small>{tr("workers.noCalls")}</small>}
+                      </div>
+                    </div>
+                  )}
                   {(task.parentTaskId ||
                     task.repoId ||
-                    (flow.dependencies?.length ?? 0) > 0 ||
                     (flow.subtasks?.length ?? 0) > 0) && (
                     <div className="trace-step">
                       <div className="trace-icon teal">
                         <GitBranchIcon />
                       </div>
                       <div>
-                        <h3>{tr("details.dagSection")}</h3>
+                        <h3>{tr("details.collaboration")}</h3>
                         {task.repoId && (
                           <p>
                             <code>{task.repoId}</code>{" "}
@@ -281,7 +300,7 @@ export function DetailPanel({
                         )}
                         {task.parentTaskId && (
                           <p>
-                            {tr("details.dagParent")}:{" "}
+                            {tr("details.parentTask")}:{" "}
                             <button
                               type="button"
                               className="link-button"
@@ -293,30 +312,13 @@ export function DetailPanel({
                             </button>
                           </p>
                         )}
-                        {!!flow.dependencies?.length && (
-                          <div className="tag-list" style={{ marginBottom: 6 }}>
-                            <small>{tr("details.dagDependsOn")}:</small>
-                            {flow.dependencies.map((dep) => (
-                              <button
-                                key={dep.dependsOnTaskId}
-                                type="button"
-                                className="tag"
-                                onClick={() =>
-                                  onSelect({
-                                    kind: "task",
-                                    id: dep.dependsOnTaskId,
-                                  })
-                                }
-                              >
-                                {shortId(dep.dependsOnTaskId)} ({dep.condition})
-                              </button>
-                            ))}
-                          </div>
-                        )}
                         {!!flow.subtasks?.length && (
                           <div>
                             <small>
-                              {tr("details.dagSubtasks")} ({flow.subtasks.length}):
+                              {tr("details.subtasks")} · {tr("details.settled", {
+                                v0: flow.subtasks.filter((c) => ["completed", "cancelled", "failed"].includes(c.status)).length,
+                                v1: flow.subtasks.length,
+                              })}
                             </small>
                             <div className="tag-list" style={{ marginTop: 4 }}>
                               {flow.subtasks.map((child) => (
@@ -328,8 +330,7 @@ export function DetailPanel({
                                     onSelect({ kind: "task", id: child.id })
                                   }
                                 >
-                                  {child.definition.id} · {shortId(child.id)} [
-                                  {child.status}]
+                                  {child.definition.id} · {child.objective} <Status status={child.status} />
                                 </button>
                               ))}
                             </div>
@@ -520,6 +521,15 @@ export function DetailPanel({
                   <p>
                     <GitBranchIcon /> {task.branch ?? tr("details.ownDirectory")}
                   </p>
+                  {task.repoId && <>
+                    <Button variant="outline" size="sm" onClick={async () => {
+                      try {
+                        const { status, diff, base } = await api.changes(task.id);
+                        setChanges({ id: task.id, text: [base, status, diff || (!status && tr("details.clean"))].filter(Boolean).join("\n") });
+                      } catch (error) { notify(String(error), true); }
+                    }}>{tr("details.changes")}</Button>
+                    {changes?.id === task.id && <pre>{changes.text}</pre>}
+                  </>}
                   <h3>{tr("details.threads")}</h3>
                   {flow.subscriptions.map((s) => (
                     <code className="artifact" key={s.threadId}>
@@ -579,6 +589,13 @@ export function DetailPanel({
                   <ArrowUpRightIcon />
                 </button>
               ))}
+              <h3 className="detail-section-heading">{tr("nav.apps")} <span>{worker.mcpServers?.length??0}</span></h3>
+              {worker.mcpServers?.map(id=>{
+                const app=settings?.mcpServers?.find(s=>s.id===id);
+                return <a className="linked-row" href="#apps" key={id} onClick={onClose}>
+                  <GridFourIcon/><span>{app?.name??id}</span><small>{app?.enabled?tr("common.enabled"):tr("apps.disabled")}</small><ArrowUpRightIcon/>
+                </a>
+              })}
               <h3 className="detail-section-heading">System Prompt</h3>
               <pre className="prompt-block">{worker.systemPrompt}</pre>
               <h3 className="detail-section-heading">{tr("details.relatedTasks")}</h3>

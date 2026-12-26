@@ -4,6 +4,7 @@ export interface GuestSpec {
   sessionId: string;
   systemPrompt: string;
   tools: string[];
+  mcpServers?: string[];
   allowShell: boolean;
   skillsDir: string;
   workspace: string;
@@ -19,6 +20,9 @@ export function assertGuestSpec(value: unknown): GuestSpec {
   if (!Array.isArray(tools) || !tools.every((tool) => typeof tool === "string")) {
     throw new Error("guest spec tools are invalid");
   }
+  const servers = record.mcpServers;
+  if (servers !== undefined && (!Array.isArray(servers) || !servers.every(id => typeof id === "string")))
+    throw new Error("guest spec apps are invalid");
   for (const key of [
     "taskId",
     "sessionId",
@@ -36,6 +40,7 @@ export function assertGuestSpec(value: unknown): GuestSpec {
     sessionId: record.sessionId as string,
     systemPrompt: record.systemPrompt as string,
     tools,
+    ...(servers ? { mcpServers: servers } : {}),
     allowShell: record.allowShell,
     skillsDir: record.skillsDir as string,
     workspace: record.workspace as string,

@@ -151,7 +151,7 @@ export function SystemPage({ data }: { data: Overview }) {
               <dd>
                 {data.stats.active} / {data.stats.capacity}
               </dd>
-              <dt>Worker / Skills</dt>
+              <dt>Worker / {tr("nav.skills")}</dt>
               <dd>
                 {data.definitions.length} / {data.skills.length}
               </dd>
@@ -202,9 +202,9 @@ export function SystemPage({ data }: { data: Overview }) {
                 <dd>{metrics.tokens.outputTokens.toLocaleString()}</dd>
                 <dt>{tr("system.estimatedCost")}</dt>
                 <dd>${metrics.tokens.estimatedCostUsd.toFixed(4)}</dd>
-                <dt>{tr("system.dagBlocked")}</dt>
+                <dt>{tr("details.collaboration")}</dt>
                 <dd>
-                  {metrics.tasks.blockedByDag} / {metrics.tasks.subtasks}{" "}
+                  {metrics.tasks.subtasks}{" "}
                   {tr("system.subtasks")}
                 </dd>
                 <dt>{tr("system.mcpSummary")}</dt>

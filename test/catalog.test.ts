@@ -12,7 +12,8 @@ it("imports all specialized Workers with valid tools, useful skills and immutabl
   try {
     const definitions = h.app.store.catalog.listActiveDefinitions();
     const skills = h.app.store.catalog.listSkills();
-    assert.equal(definitions.length, 10);
+    assert.equal(definitions.length, 11);
+    assert.equal(definitions.find((d) => d.id === "coordinator")?.canSpawnSubtasks, true);
     assert.equal(skills.length, 13);
     const allowed = new Set(["_read", "_write", "_edit", "_skill"]);
     for (const definition of definitions) {

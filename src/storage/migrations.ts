@@ -369,4 +369,51 @@ CREATE TABLE IF NOT EXISTS repositories (
 );
 `,
   },
+  {
+    version: 10,
+    name: "010_automation_runs",
+    sql: `
+ALTER TABLE schedules ADD COLUMN notify_thread TEXT;
+CREATE TABLE schedule_runs (
+  trigger_id TEXT PRIMARY KEY REFERENCES triggers(id) ON DELETE CASCADE,
+  schedule_id TEXT NOT NULL,
+  repo_id TEXT,
+  notify_thread TEXT,
+  manual INTEGER NOT NULL,
+  fired_at TEXT NOT NULL,
+  error TEXT
+);
+CREATE INDEX schedule_run_history ON schedule_runs(schedule_id, fired_at DESC);
+CREATE INDEX tasks_by_origin ON tasks(origin_trigger_id);
+`,
+  },
+  {
+    version: 11,
+    name: "011_agent_delegation",
+    sql: `
+-- Archive the former prerequisites without releasing blocked work.
+UPDATE tasks SET metadata=json_set(COALESCE(metadata,'{}'), '$.priorPrerequisites',
+  (SELECT json_group_array(json_object('task',d.depends_on_task_id,'condition',d.condition))
+     FROM task_dependencies d WHERE d.task_id=tasks.id))
+WHERE id IN (SELECT task_id FROM task_dependencies);
+
+CREATE TEMP TABLE paused_legacy_tasks AS
+SELECT DISTINCT d.task_id AS id FROM task_dependencies d
+JOIN tasks child ON child.id=d.task_id
+JOIN tasks upstream ON upstream.id=d.depends_on_task_id
+WHERE child.status IN ('pending','waiting') AND (
+  (d.condition='completed' AND upstream.status!='completed') OR
+  (d.condition='settled' AND upstream.status NOT IN ('completed','failed','cancelled'))
+);
+UPDATE inbox SET status='cancelled' WHERE mode='execute' AND status='pending'
+  AND target IN (SELECT id FROM paused_legacy_tasks);
+UPDATE tasks SET status='waiting',
+  result=json_object('outcome','needs_input','notice','旧计划已暂停，请确认是否继续。',
+    'summary','Prerequisite scheduling was retired. Review prior work before resuming this task.'),
+  updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
+  WHERE id IN (SELECT id FROM paused_legacy_tasks);
+DROP TABLE paused_legacy_tasks;
+DROP TABLE task_dependencies;
+`,
+  },
 ];

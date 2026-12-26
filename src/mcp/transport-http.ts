@@ -152,6 +152,7 @@ export class HttpMcpTransport implements McpTransport {
       throw new Error(`MCP server ${this.config.id} has no URL configured`);
     }
     const id = this.nextId++;
+    const session = this.sessionId;
     const response = await fetch(this.config.url, {
       method: "POST",
       headers: this.buildHeaders(),
@@ -159,34 +160,27 @@ export class HttpMcpTransport implements McpTransport {
       signal: this.combinedSignal(signal),
     });
 
-    const sid = response.headers.get("mcp-session-id");
-    if (sid) this.sessionId = sid;
-
     if (!response.ok) {
+      // Invalidate only the session used by this request. Never replay a tool
+      // call automatically: the remote side effect may already have occurred.
+      if (response.status === 404 && session && this.sessionId === session) {
+        this.connected = false;
+        this.sessionId = null;
+      }
       const body = await response.text().catch(() => "");
       throw new Error(
         `MCP HTTP ${response.status} (${this.config.id}): ${body.slice(0, 200)}`,
       );
     }
+    const sid = response.headers.get("mcp-session-id");
+    if (sid && method === "initialize") this.sessionId = sid;
 
     const contentType = response.headers.get("content-type") ?? "";
-    if (contentType.includes("text/event-stream")) {
-      const raw = await response.text();
-      const parsed = parseSseJsonRpc(raw, id);
-      if (!parsed) {
-        throw new Error(
-          `MCP SSE response did not contain a JSON-RPC reply for id=${id}`,
-        );
-      }
-      if (parsed.error) {
-        throw new Error(
-          `MCP error ${parsed.error.code}: ${parsed.error.message}`,
-        );
-      }
-      return parsed.result;
-    }
-
-    const data = (await response.json()) as JsonRpcResponse;
+    const data: JsonRpcResponse = contentType.includes("text/event-stream")
+      ? await readSseReply(response, id)
+      : await response.json() as JsonRpcResponse;
+    if (data?.id !== id || (!("result" in data) && !data.error))
+      throw new Error(`Invalid MCP response for id=${id}`);
     if (data.error) {
       throw new Error(`MCP error ${data.error.code}: ${data.error.message}`);
     }
@@ -194,26 +188,31 @@ export class HttpMcpTransport implements McpTransport {
   }
 }
 
-function parseSseJsonRpc(
-  raw: string,
-  expectedId: number,
-): JsonRpcResponse | null {
-  let fallback: JsonRpcResponse | null = null;
-  for (const block of raw.split(/\r?\n\r?\n/)) {
-    const dataLines = block
-      .split(/\r?\n/)
-      .filter((line) => line.startsWith("data:"))
-      .map((line) => line.slice(5).trimStart());
-    if (!dataLines.length) continue;
-    const payload = dataLines.join("\n").trim();
-    if (!payload) continue;
-    try {
-      const msg = JSON.parse(payload) as JsonRpcResponse;
-      if (msg.id === expectedId) return msg;
-      if ("result" in msg || "error" in msg) fallback = msg;
-    } catch {
-      /* ignore non-JSON event data */
+async function readSseReply(response: Response, id: number): Promise<JsonRpcResponse> {
+  const reader = response.body?.getReader();
+  if (!reader) throw new Error("Missing MCP response stream");
+  const decoder = new TextDecoder();
+  let buffer = "";
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      buffer += decoder.decode(value, { stream: !done });
+      const events = buffer.split(/\r?\n\r?\n/);
+      if (!done) buffer = events.pop()!;
+      for (const event of events) {
+        const payload = event.split(/\r?\n/)
+          .filter((line) => line.startsWith("data:"))
+          .map((line) => line.slice(5).trimStart()).join("\n");
+        if (!payload) continue;
+        try {
+          const reply = JSON.parse(payload) as JsonRpcResponse;
+          if (reply?.id === id && ("result" in reply || reply.error)) return reply;
+        } catch { /* Ignore non-JSON events and keep reading. */ }
+      }
+      if (done) throw new Error(`MCP stream ended without a reply for id=${id}`);
     }
+  } finally {
+    void reader.cancel().catch(() => {});
+    reader.releaseLock();
   }
-  return fallback;
 }

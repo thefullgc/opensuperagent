@@ -1,10 +1,8 @@
 import type { Db } from "../db.js";
 import { row, rows } from "../db.js";
 import type {
-  DependencyCondition,
   SubscriptionRole,
   Task,
-  TaskDependency,
   TaskResult,
   TaskStatus,
   WorkerDefinitionSpec,
@@ -29,13 +27,6 @@ interface TaskRow {
   updated_at: string;
 }
 
-interface TaskDepRow {
-  task_id: string;
-  depends_on_task_id: string;
-  condition: string;
-  created_at: string;
-}
-
 function mapTask(r: TaskRow): Task {
   return {
     id: r.id,
@@ -54,17 +45,6 @@ function mapTask(r: TaskRow): Task {
       : null,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
-  };
-}
-
-function mapDep(r: TaskDepRow): TaskDependency {
-  return {
-    taskId: r.task_id,
-    dependsOnTaskId: r.depends_on_task_id,
-    condition: (r.condition === "settled"
-      ? "settled"
-      : "completed") as DependencyCondition,
-    createdAt: r.created_at,
   };
 }
 
@@ -341,95 +321,6 @@ export class TaskRepo {
     );
   }
 
-  /** Add a directed DAG edge: `taskId` waits on `dependsOnTaskId`. Rejects cycles. */
-  addDependency(
-    taskId: string,
-    dependsOnTaskId: string,
-    condition: DependencyCondition = "completed",
-  ): TaskDependency {
-    if (taskId === dependsOnTaskId) {
-      throw new Error(`Task ${taskId} cannot depend on itself`);
-    }
-    if (!this.get(taskId)) {
-      throw new Error(`Task not found: ${taskId}`);
-    }
-    if (!this.get(dependsOnTaskId)) {
-      throw new Error(`Upstream dependency task not found: ${dependsOnTaskId}`);
-    }
-    // Cycle check: if `taskId` is reachable from `dependsOnTaskId` by walking
-    // upstream dependencies, adding `taskId -> dependsOnTaskId` forms a cycle.
-    const visited = new Set<string>();
-    const stack = [dependsOnTaskId];
-    while (stack.length > 0) {
-      const current = stack.pop()!;
-      if (current === taskId) {
-        throw new Error(
-          `Cycle detected in task DAG: ${taskId} -> ${dependsOnTaskId}`,
-        );
-      }
-      if (visited.has(current)) continue;
-      visited.add(current);
-      for (const dep of this.listDependencies(current)) {
-        stack.push(dep.dependsOnTaskId);
-      }
-    }
-    const now = nowIso();
-    this.db
-      .prepare(
-        `INSERT OR IGNORE INTO task_dependencies
-         (task_id, depends_on_task_id, condition, created_at)
-         VALUES (?, ?, ?, ?)`,
-      )
-      .run(taskId, dependsOnTaskId, condition, now);
-    const saved = row<TaskDepRow>(
-      this.db
-        .prepare(
-          "SELECT * FROM task_dependencies WHERE task_id = ? AND depends_on_task_id = ?",
-        )
-        .get(taskId, dependsOnTaskId),
-    )!;
-    return mapDep(saved);
-  }
-
-  listDependencies(taskId: string): TaskDependency[] {
-    return rows<TaskDepRow>(
-      this.db
-        .prepare(
-          "SELECT * FROM task_dependencies WHERE task_id = ? ORDER BY created_at",
-        )
-        .all(taskId),
-    ).map(mapDep);
-  }
-
-  listDependents(dependsOnTaskId: string): TaskDependency[] {
-    return rows<TaskDepRow>(
-      this.db
-        .prepare(
-          "SELECT * FROM task_dependencies WHERE depends_on_task_id = ? ORDER BY created_at",
-        )
-        .all(dependsOnTaskId),
-    ).map(mapDep);
-  }
-
-  hasUnsatisfiedDependencies(taskId: string): boolean {
-    const r = row<{ x: number }>(
-      this.db
-        .prepare(
-          `SELECT 1 AS x
-           FROM task_dependencies d
-           JOIN tasks upstream ON upstream.id = d.depends_on_task_id
-           WHERE d.task_id = ?
-             AND (
-               (d.condition = 'completed' AND upstream.status != 'completed')
-               OR (d.condition = 'settled' AND upstream.status NOT IN ('completed', 'failed', 'cancelled'))
-             )
-           LIMIT 1`,
-        )
-        .get(taskId),
-    );
-    return !!r;
-  }
-
   listChildren(parentTaskId: string): Task[] {
     return rows<TaskRow>(
       this.db
@@ -477,54 +368,5 @@ export class TaskRepo {
         )
         .all(taskId),
     ).map((r) => r.thread_id);
-  }
-
-  /** Collect the full connected DAG (hierarchy + dependency edges) around `taskId`. */
-  getDag(taskId: string): {
-    rootTaskId: string;
-    tasks: Task[];
-    edges: TaskDependency[];
-  } | null {
-    const anchor = this.get(taskId);
-    if (!anchor) return null;
-    let root = anchor;
-    const walked = new Set<string>([root.id]);
-    while (root.parentTaskId && !walked.has(root.parentTaskId)) {
-      const parent = this.get(root.parentTaskId);
-      if (!parent) break;
-      walked.add(parent.id);
-      root = parent;
-    }
-
-    const ids = new Set<string>([root.id]);
-    const queue = [root.id];
-    while (queue.length > 0) {
-      const current = queue.shift()!;
-      const neighbors = [
-        ...this.listChildren(current).map((t) => t.id),
-        ...this.listDependencies(current).map((d) => d.dependsOnTaskId),
-        ...this.listDependents(current).map((d) => d.taskId),
-      ];
-      const currentTask = this.get(current);
-      if (currentTask?.parentTaskId) neighbors.push(currentTask.parentTaskId);
-      for (const n of neighbors) {
-        if (!ids.has(n)) {
-          ids.add(n);
-          queue.push(n);
-        }
-      }
-    }
-
-    const tasks: Task[] = [];
-    const edges: TaskDependency[] = [];
-    for (const id of ids) {
-      const t = this.get(id);
-      if (t) tasks.push(t);
-      for (const dep of this.listDependencies(id)) {
-        if (ids.has(dep.dependsOnTaskId)) edges.push(dep);
-      }
-    }
-    tasks.sort((a, b) => (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0));
-    return { rootTaskId: root.id, tasks, edges };
   }
 }

@@ -268,7 +268,7 @@ export function FlowCanvas({
       });
       node(`skills-${definition.id}`, 925, y + 12, {
         type: "skill",
-        title: "Skills",
+        title: tr("nav.skills"),
         subtitle: tr("flow.skillMeta"),
         tags: definition.skills,
         onOpen: () => onNavigate("skills"),
@@ -381,7 +381,7 @@ export function FlowCanvas({
                 </span>
                 <button onClick={() => onNavigate("skills")}>
                   <BooksIcon size={13} />
-                  {worker.skills.length} Skills
+                  {worker.skills.length} {tr("skills.count")}
                 </button>
               </div>
             </div>

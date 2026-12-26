@@ -151,6 +151,7 @@ export function SkillsPage({
       </section>
       {editing && (
         <SkillEditor
+          definitions={data.definitions}
           skill={editing.skill}
           open={editing !== undefined}
           onOpenChange={(open) => {

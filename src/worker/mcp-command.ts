@@ -1,9 +1,10 @@
+import { currentAppGrants } from "./capabilities.js";
 import { parseArgs } from "node:util";
 import type { CliCommandDefinition } from "@tomsun28/pizza/sdk";
 import type { Store } from "../storage/index.js";
 import type { McpManager } from "../mcp/manager.js";
 
-type ParsedMcpArgs =
+export type ParsedMcpArgs =
   | { action: "list"; server?: string }
   | {
       action: "call";
@@ -60,6 +61,21 @@ function parseMcpArgs(args: string[], heredoc?: string): ParsedMcpArgs {
   );
 }
 
+export function mcpSpec(allowedServerIds: readonly string[]) {
+  return {
+    name: "_mcp",
+    description:
+      "Inspect and invoke tools on MCP servers mounted to this Worker.",
+    help: [
+      "_mcp list [--server ID]",
+      "_mcp call --server ID --tool NAME [--json '<JSON object>']",
+      'Or with heredoc: _mcp call --server ID --tool NAME <<\'ARGS\'\n{"query":"..."}\nARGS',
+      `Mounted MCP servers: ${allowedServerIds.join(", ") || "(none)"}`,
+    ].join("\n"),
+    parseArguments: parseMcpArgs,
+  };
+}
+
 /**
  * Native Pizza CLI command `_mcp` giving a Worker scoped access to its mounted
  * MCP servers. Calls are idempotent per (session_id, tool_call_id).
@@ -72,22 +88,27 @@ export function mcpCommand(input: {
   sessionId: string;
   runId: () => string;
   allowedServerIds: readonly string[];
-}): CliCommandDefinition<ParsedMcpArgs> {
+}) {
   return {
-    name: "_mcp",
-    description: "Inspect and invoke tools on MCP servers mounted to this Worker.",
-    help: [
-      "_mcp list [--server ID]",
-      "_mcp call --server ID --tool NAME [--json '<JSON object>']",
-      "Or with heredoc: _mcp call --server ID --tool NAME <<'ARGS'\n{\"query\":\"...\"}\nARGS",
-      `Mounted MCP servers: ${input.allowedServerIds.join(", ") || "(none)"}`,
-    ].join("\n"),
-    parseArguments: parseMcpArgs,
-    async execute(toolCallId, params, signal) {
+    ...mcpSpec(input.allowedServerIds),
+    async execute(
+      toolCallId: string,
+      params: ParsedMcpArgs,
+      signal?: AbortSignal,
+    ) {
       signal?.throwIfAborted();
+      const task = input.store.tasks.get(input.taskId);
+      const allowed = task
+        ? currentAppGrants(input.store, task.definition)
+        : input.allowedServerIds;
+      const allowedServerIds = input.allowedServerIds.filter((id) =>
+        allowed.includes(id),
+      );
+      if (params.server && !allowedServerIds.includes(params.server))
+        throw new Error("MCP server is not permitted for this Worker");
       if (params.action === "list") {
         const servers = await input.mcp.listToolsForWorker(
-          input.allowedServerIds,
+          allowedServerIds,
           params.server,
           signal,
         );
@@ -99,6 +120,8 @@ export function mcpCommand(input: {
 
       const existing = input.store.toolActions.get(input.sessionId, toolCallId);
       if (existing) {
+        if (existing.tool !== "mcp:" + params.server + "/" + params.tool)
+          throw new Error("Tool call ID already used for another command");
         return {
           details: { result: existing.result },
           content: [{ type: "text", text: JSON.stringify(existing.result) }],
@@ -109,7 +132,7 @@ export function mcpCommand(input: {
         serverId: params.server,
         toolName: params.tool,
         args: params.args,
-        allowedServerIds: input.allowedServerIds,
+        allowedServerIds,
         taskId: input.taskId,
         actorId: input.actorId,
         signal,
@@ -128,5 +151,5 @@ export function mcpCommand(input: {
         content: [{ type: "text", text: JSON.stringify(result) }],
       };
     },
-  };
+  } satisfies CliCommandDefinition<ParsedMcpArgs>;
 }

@@ -69,3 +69,10 @@ export function workerCliGuard(cwd: string, skills: Skill[], allowShell: boolean
     }
   };
 }
+
+/** Read descriptions from the immutable files Pizza actually loaded, never from newer catalog edits. */
+export function skillGuide(skills: Skill[]): string {
+  const hints = skills.filter(skill => !skill.disableModelInvocation)
+    .map(skill => "- " + skill.name + ": " + skill.description.replace(/\s+/g, " ").slice(0, 240));
+  return hints.length ? "\n\nSkill descriptions for this task:\n" + hints.join("\n") : "";
+}

@@ -323,13 +323,22 @@ export class SettingsStore {
     const next = structuredClone(this.state);
     const index = next.mcpServers.findIndex((s) => s.id === parsed.id);
     const existing = index >= 0 ? next.mcpServers[index]! : null;
-    // Preserve stored secret values when empty strings are submitted for existing keys.
+    // Only carry credentials forward to the same destination.
+    const destinationChanged = existing && (
+      existing.transport !== parsed.transport ||
+      (parsed.transport === "http"
+        ? existing.url !== parsed.url
+        : existing.command !== parsed.command ||
+          JSON.stringify(existing.args) !== JSON.stringify(parsed.args))
+    );
     const mergeSecretMap = (
       incoming: Record<string, string>,
       prior: Record<string, string> | undefined,
     ) => {
-      const merged: Record<string, string> = {};
+      const merged: Record<string, string> = Object.create(null);
       for (const [k, v] of Object.entries(incoming)) {
+        if (destinationChanged && v === "" && prior?.[k])
+          throw new SettingsError("Re-enter credentials for the new MCP destination");
         merged[k] = v === "" && prior?.[k] ? prior[k]! : v;
       }
       return merged;

@@ -2,7 +2,6 @@ import { parseArgs } from "node:util";
 import type { CliCommandDefinition } from "@tomsun28/pizza/sdk";
 import type { Store } from "../storage/index.js";
 import type { RouterTools } from "../router/tools.js";
-import type { DependencyCondition } from "../types.js";
 import { enforcePolicy, type RuntimeHooks } from "../runtime/hooks.js";
 
 type ParsedSubtaskArgs =
@@ -10,11 +9,10 @@ type ParsedSubtaskArgs =
       action: "spawn";
       definition: string;
       objective: string;
-      dependsOn: string[];
-      condition: DependencyCondition;
       repoId?: string;
       branch?: string;
     }
+  | { action: "reply"; id: string; text: string }
   | { action: "list" }
   | { action: "read"; id: string }
   | { action: "cancel"; id: string };
@@ -23,6 +21,13 @@ function parseSubtaskArgs(args: string[], heredoc?: string): ParsedSubtaskArgs {
   const [sub, ...rest] = args;
   if (sub === "list") {
     return { action: "list" };
+  }
+  if (sub === "reply") {
+    const { values } = parseArgs({
+      args: rest, options: { id: { type: "string" }, text: { type: "string" } },
+    });
+    if (!values.id || !values.text?.trim()) throw new Error("_subtask reply requires --id TASK_ID --text TEXT");
+    return { action: "reply", id: values.id, text: values.text.trim() };
   }
   if (sub === "read" || sub === "cancel") {
     const { values } = parseArgs({
@@ -49,8 +54,6 @@ function parseSubtaskArgs(args: string[], heredoc?: string): ParsedSubtaskArgs {
         json: { type: "string" },
         definition: { type: "string" },
         objective: { type: "string" },
-        "depends-on": { type: "string", multiple: true },
-        condition: { type: "string" },
         repo: { type: "string" },
         branch: { type: "string" },
       },
@@ -63,37 +66,31 @@ function parseSubtaskArgs(args: string[], heredoc?: string): ParsedSubtaskArgs {
     return validateSpawnObject({
       definition: values.definition,
       objective: values.objective,
-      dependsOn: values["depends-on"] ?? [],
-      condition: values.condition,
       repoId: values.repo,
       branch: values.branch,
     });
   }
   throw new Error(
-    "_subtask requires subcommand 'spawn', 'list', 'read', or 'cancel'. Run `_subtask --help`.",
+    "_subtask requires subcommand 'spawn', 'list', 'read', 'reply', or 'cancel'. Run `_subtask --help`.",
   );
 }
 
 function validateSpawnObject(
   obj: Record<string, unknown>,
 ): Extract<ParsedSubtaskArgs, { action: "spawn" }> {
+  for (const key of Object.keys(obj)) {
+    if (!["definition", "objective", "repoId", "branch"].includes(key))
+      throw new Error(`Unsupported spawn argument: ${key}. Spawn a task only when ready to run it.`);
+  }
   const definition = typeof obj.definition === "string" ? obj.definition.trim() : "";
   const objective = typeof obj.objective === "string" ? obj.objective.trim() : "";
   if (!definition || !objective) {
     throw new Error("_subtask spawn requires --definition ID and --objective TEXT");
   }
-  const dependsOn = Array.isArray(obj.dependsOn)
-    ? obj.dependsOn.map(String).filter(Boolean)
-    : [];
-  const rawCond = obj.condition;
-  const condition: DependencyCondition =
-    rawCond === "settled" ? "settled" : "completed";
   return {
     action: "spawn",
     definition,
     objective,
-    dependsOn,
-    condition,
     repoId: typeof obj.repoId === "string" && obj.repoId.trim() ? obj.repoId.trim() : undefined,
     branch: typeof obj.branch === "string" && obj.branch.trim() ? obj.branch.trim() : undefined,
   };
@@ -101,7 +98,7 @@ function validateSpawnObject(
 
 /**
  * Native Pizza CLI command `_subtask` allowing a coordinating Worker to spawn
- * specialized child Workers, wire DAG dependencies, inspect results, or cancel
+ * specialized child Workers, inspect results, or cancel
  * subtasks. Child results route back to this parent automatically on completion.
  */
 export function subtaskCommand(input: {
@@ -117,12 +114,13 @@ export function subtaskCommand(input: {
   return {
     name: "_subtask",
     description:
-      "Delegate work to specialized child Workers and wire subtask DAG dependencies.",
+      "Delegate work now, inspect results, answer questions or stop a subtask.",
     help: [
-      "_subtask spawn --definition WORKER_ID --objective TEXT [--depends-on TASK_ID ...] [--condition completed|settled] [--repo REPO_ID] [--branch BRANCH]",
-      "_subtask spawn --json '{\"definition\":\"review\",\"objective\":\"...\",\"dependsOn\":[\"task_xxx\"]}'",
+      "_subtask spawn --definition WORKER_ID --objective TEXT [--repo REPO_ID] [--branch BRANCH]",
+      "_subtask spawn --json '{\"definition\":\"review\",\"objective\":\"...\"}'",
       "_subtask list",
       "_subtask read --id TASK_ID",
+      "_subtask reply --id TASK_ID --text TEXT",
       "_subtask cancel --id TASK_ID",
       "After spawning subtasks, you may end your turn without calling _submit_result; the system will pause this Task in waiting state and wake you automatically when subtasks finish.",
     ].join("\n"),
@@ -130,7 +128,7 @@ export function subtaskCommand(input: {
     async execute(toolCallId, params, signal) {
       signal?.throwIfAborted();
       const parent = input.store.tasks.get(input.taskId);
-      if (!parent) throw new Error(`Parent task not found: ${input.taskId}`);
+      if (!parent || input.store.tasks.isTerminal(parent.status)) throw new Error(`Parent task not found: ${input.taskId}`);
 
       if (params.action === "list") {
         const children = input.store.tasks.listChildren(input.taskId).map((c) => ({
@@ -140,9 +138,6 @@ export function subtaskCommand(input: {
           status: c.status,
           branch: c.branch,
           repoId: c.repoId ?? null,
-          dependsOn: input.store.tasks
-            .listDependencies(c.id)
-            .map((d) => ({ taskId: d.dependsOnTaskId, condition: d.condition })),
           outcome: c.result?.outcome ?? null,
           notice: c.result?.notice ?? null,
         }));
@@ -153,13 +148,9 @@ export function subtaskCommand(input: {
       }
 
       if (params.action === "read") {
-        const dag = input.store.tasks.getDag(input.taskId);
-        const allowed = dag?.tasks.find((t) => t.id === params.id);
-        if (!allowed) {
-          throw new Error(
-            `Task ${params.id} is not part of this task's DAG`,
-          );
-        }
+        const allowed = input.store.tasks.get(params.id);
+        if (!allowed || allowed.parentTaskId !== parent.id)
+          throw new Error(`Task ${params.id} is not a direct subtask of ${parent.id}`);
         const detail = {
           id: allowed.id,
           parentTaskId: allowed.parentTaskId ?? null,
@@ -170,12 +161,34 @@ export function subtaskCommand(input: {
           repoId: allowed.repoId ?? null,
           workspacePath: allowed.workspacePath,
           result: allowed.result,
-          dependsOn: input.store.tasks.listDependencies(allowed.id),
         };
         return {
           details: { result: detail },
           content: [{ type: "text", text: JSON.stringify(detail, null, 2) }],
         };
+      }
+
+      if (params.action === "reply") {
+        await enforcePolicy(input.hooks, {
+          kind: "subtask", action: "reply", taskId: parent.id,
+          actorId: input.actorId, target: params.id,
+        });
+        input.store.transaction(() => {
+          const externalId = `subtask-reply:${input.sessionId}:${toolCallId}`;
+          if (input.store.triggers.findByExternal("system", externalId)) return;
+          const child = input.store.tasks.get(params.id);
+          if (!child || child.parentTaskId !== parent.id || child.status !== "waiting" ||
+              child.result?.outcome !== "needs_input")
+            throw new Error("Only a direct subtask awaiting input can receive a reply");
+          const answer = input.store.triggers.insert({
+            source: "system", externalId, actorId: parent.id, status: "routed",
+            payloadRef: `parent:${parent.id}`, preview: params.text,
+          });
+          input.store.inbox.insertOrGet({ target: child.id, triggerId: answer.id });
+          input.store.tasks.transition(child.id, "waiting", "pending");
+        });
+        input.onWake?.();
+        return { details: { result: { ok: true } }, content: [{ type: "text", text: "Reply queued" }] };
       }
 
       if (params.action === "cancel") {
@@ -219,7 +232,7 @@ export function subtaskCommand(input: {
         taskId: input.taskId,
         actorId: input.actorId,
         target: params.definition,
-        args: { objective: params.objective, dependsOn: params.dependsOn },
+        args: { objective: params.objective },
       });
 
       const triggerExternalId = `subtask-spawn:${input.sessionId}:${toolCallId}`;
@@ -244,10 +257,6 @@ export function subtaskCommand(input: {
         objective: params.objective,
         ownerId: parent.ownerId,
         parentTaskId: input.taskId,
-        dependsOn: params.dependsOn.map((id) => ({
-          taskId: id,
-          condition: params.condition,
-        })),
         repoId: params.repoId ?? parent.repoId ?? undefined,
         branch: params.branch,
         inheritObserverThreadsFromTaskId: input.taskId,

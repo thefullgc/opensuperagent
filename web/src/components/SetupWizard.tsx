@@ -576,7 +576,7 @@ function CatalogStep({
   const [selected, setSelected] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ text: string; error?: boolean } | null>(null);
-  const recommended = kind === "workers" ? ["coding", "research"] : [];
+  const recommended = kind === "workers" ? ["coding", "research", "coordinator"] : [];
 
   useEffect(() => {
     void api.seedCatalog().then((c) => {

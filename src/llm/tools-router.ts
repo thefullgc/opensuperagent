@@ -46,7 +46,7 @@ export const ROUTER_CHAT_TOOLS: ChatTool[] = [
     function: {
       name: "start_task",
       description:
-        "Create a Task with a worker definition snapshot and assign triggerIds as first inputs. Same trigger can only be assigned once.",
+        "Create a Task with a worker definition snapshot and assign triggerIds as first inputs. Choose a worker for the request. The worker decides whether and when to delegate.",
       parameters: {
         type: "object",
         properties: {
@@ -68,16 +68,6 @@ export const ROUTER_CHAT_TOOLS: ChatTool[] = [
           branch: {
             type: "string",
             description: "Optional git branch name when repoId is specified",
-          },
-          dependsOn: {
-            type: "array",
-            items: { type: "string" },
-            description:
-              "Optional upstream taskIds that must complete before this Task starts (DAG dependency)",
-          },
-          parentTaskId: {
-            type: "string",
-            description: "Optional parent taskId when creating a subtask",
           },
         },
         required: ["triggerIds", "definition", "objective"],
@@ -172,11 +162,6 @@ export async function executeRouterTool(input: {
         objective: String(args.objective),
         repoId: typeof args.repoId === "string" ? args.repoId : undefined,
         branch: typeof args.branch === "string" ? args.branch : undefined,
-        dependsOn: Array.isArray(args.dependsOn)
-          ? args.dependsOn.map(String)
-          : undefined,
-        parentTaskId:
-          typeof args.parentTaskId === "string" ? args.parentTaskId : undefined,
       });
     case "send_to_task":
       return tools.sendToTask({

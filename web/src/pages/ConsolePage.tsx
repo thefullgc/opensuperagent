@@ -39,17 +39,19 @@ const SUGGESTIONS = [
 ] as const;
 
 export function ConsolePage({
+  initialWorker,
   data,
   onTask,
   onChanged,
 }: {
+  initialWorker: string;
   data: Overview;
   onTask: (id: string) => void;
   onChanged: () => void;
 }) {
   useLocale();
-  // data is part of the page contract; the router model label comes from it.
-  void data;
+  const [workerId, setWorkerId] = useState(initialWorker);
+  const selected = data.definitions.find((d) => d.id === workerId);
   const [entries, setEntries] = useState<ChatEntry[]>([]);
   const [routerActive, setRouterActive] = useState(false);
   const [draft, setDraft] = useState("");
@@ -107,11 +109,11 @@ export function ConsolePage({
 
   async function send() {
     const text = draft.trim();
-    if (!text || busy) return;
+    if (!text || busy || (workerId && !selected)) return;
     setBusy(true);
     setError("");
     try {
-      await api.createTask(text);
+      await api.createTask(text, selected?.id);
       setDraft("");
       if (inputRef.current) {
         inputRef.current.style.height = "auto";
@@ -241,6 +243,32 @@ export function ConsolePage({
         </button>
       )}
       {error && <p className="error-banner">{error}</p>}
+      <div className="console-worker">
+        <RobotIcon size={16} />
+        <select
+          aria-label={tr("workers.dispatch")}
+          value={workerId}
+          disabled={busy}
+          onChange={(e) => setWorkerId(e.target.value)}
+        >
+          <option value="">{tr("extensions.autoRoute")}</option>
+          {workerId && !selected && (
+            <option disabled value={workerId}>
+              {tr("workers.missing")}
+            </option>
+          )}
+          {data.definitions.map((d) => (
+            <option key={d.id} value={d.id}>
+              {d.id}
+            </option>
+          ))}
+        </select>
+        {selected && (
+          <span>
+            {[...selected.skills, ...(selected.mcpServers ?? [])].join(" · ")}
+          </span>
+        )}
+      </div>
       <div className="console-composer">
         <textarea
           ref={inputRef}
@@ -256,7 +284,7 @@ export function ConsolePage({
         />
         <Button
           type="button"
-          disabled={busy || !draft.trim()}
+          disabled={busy || !draft.trim() || (!!workerId && !selected)}
           onClick={() => void send()}
           aria-label={tr("console.send")}
           title={tr("console.sendHint")}

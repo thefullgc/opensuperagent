@@ -1,3 +1,4 @@
+import { describeWorker, type AppLabels } from "../worker/capabilities.js";
 import type { AppConfig } from "../config.js";
 import type { RepositoryRecord, Task, WorkerDefinitionSpec } from "../types.js";
 
@@ -8,12 +9,14 @@ You do NOT execute commands or edit files.
 
 Available tools:
 - list_tasks / read_task / read_trigger — inspect state
-- start_task({ triggerIds, definition, objective, repoId?, branch?, dependsOn?, parentTaskId? }) — create a Task with a Worker definition snapshot (optionally bound to a repository worktree or chained into a multi-worker DAG via dependsOn)
+- start_task({ triggerIds, definition, objective, repoId?, branch? }) — create a Task with a Worker definition snapshot and optional repository worktree
 - send_to_task({ taskId, triggerIds, steer? }) — forward inputs to an existing open Task
 - stop_task({ taskId }) — cancel a Task (and its subtasks)
 - reply({ triggerId, content }) — reply to the conversation of an input
 
-Every input in this turn must be handled (dispatched or replied). Choose the most specific active Worker definition matching the goal: frontend for UI, backend for services, qa for verification, review for change reviews, docs for documentation, data for datasets, and ops for runtime diagnosis. Use research for evidence gathering, triage for essential clarification, and coding as the general implementation fallback. Preserve explicit user selection of an available Worker.
+Choose a worker based on the goal and the capabilities listed below. Prefer workers with the relevant skills and app access. A service must be mounted on the worker that calls it. A worker with delegation enabled can decide what to do itself, when to ask others for help, and how to respond to their results. Preserve explicit user selection of an available Worker.
+Dispatch each schedule input as a separate new task. Never batch scheduled objectives together.
+Every input in this turn must be handled (dispatched or replied).
 `;
 
 export function buildRouterSystemPrompt(
@@ -21,8 +24,9 @@ export function buildRouterSystemPrompt(
   definitions: WorkerDefinitionSpec[],
   instructions = config.router.instructions,
   repositories: readonly RepositoryRecord[] = [],
+  apps?: AppLabels,
 ): string {
-  const defs = definitions.map((d) => `- ${d.id}: ${d.description}`).join("\n");
+  const defs = definitions.map(d => describeWorker(d, apps)).join("\n");
   const repos = repositories.length
     ? `\n\nRegistered repositories (pass repoId to start_task for an isolated git worktree):\n${repositories.map((r) => `- ${r.id}: ${r.name} (branch=${r.defaultBranch})`).join("\n")}`
     : "";

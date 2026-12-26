@@ -14,7 +14,7 @@ import { SettingsError } from "../settings/store.js";
 import { LlmClient } from "../llm/client.js";
 import { z, ZodError } from "zod";
 import { ConsoleView } from "./console-view.js";
-import { handleExtensionRoutes } from "./routes-extensions.js";
+import { assignCapability, handleExtensionRoutes } from "./routes-extensions.js";
 import { importDefinitionFile, importSkillDir } from "../catalog/index.js";
 
 type SseClient = { res: ServerResponse; id: string };
@@ -50,11 +50,12 @@ function parseWorkerDefinition(id: string, input: unknown) {
     description: parsed.description,
     systemPrompt: parsed.systemPrompt,
     model: parsed.model,
-    tools: parsed.tools,
-    skills: parsed.skills,
+    tools: parsed.skills.length && !parsed.tools.includes("_skill")
+      ? [...parsed.tools, "_skill"] : parsed.tools,
+    skills: [...new Set(parsed.skills)],
     ...(parsed.cli ? { cli: parsed.cli } : {}),
     ...(parsed.modelSelection ? { modelSelection: parsed.modelSelection } : {}),
-    ...(parsed.mcpServers?.length ? { mcpServers: parsed.mcpServers } : {}),
+    ...(parsed.mcpServers?.length ? { mcpServers: [...new Set(parsed.mcpServers)] } : {}),
     ...(parsed.canSpawnSubtasks ? { canSpawnSubtasks: true } : {}),
   };
 }
@@ -663,19 +664,23 @@ export class ApiServer {
           .object({
             description: z.string().trim().min(1).max(2_000),
             body: z.string().max(200_000).default(""),
+            workerIds: z.array(z.string().min(1)).optional(),
           })
           .parse(await readJson(req));
         const existing = this.app.store.catalog.getSkillFiles(name);
         const skillMd =
-          `---\nname: ${name}\ndescription: ${body.description}\n---\n\n` +
+          `---\nname: ${name}\ndescription: ${JSON.stringify(body.description)}\n---\n\n` +
           body.body.replace(/^\n+/, "");
         const files = [
           { path: "SKILL.md", content: Buffer.from(skillMd, "utf8"), mode: 0o644 },
           // Other files of an existing skill are preserved untouched.
           ...existing.filter((f) => f.path !== "SKILL.md"),
         ];
-        this.app.store.catalog.upsertSkill(name, body.description);
-        this.app.store.catalog.replaceSkillFiles(name, files);
+        this.app.store.transaction(() => {
+          if (body.workerIds) assignCapability(this.app, "skills", name, body.workerIds);
+          this.app.store.catalog.upsertSkill(name, body.description);
+          this.app.store.catalog.replaceSkillFiles(name, files);
+        });
         this.app.events.emit({
           scope: "system",
           kind: "settings",
@@ -690,7 +695,11 @@ export class ApiServer {
           .listSkills()
           .find((item) => item.name === name);
         if (!skill) return json(res, 404, { error: "not found" });
-        this.app.store.catalog.deleteSkill(name);
+        const { store } = this.app;
+        store.transaction(() => {
+          assignCapability(this.app, "skills", name, [], true);
+          store.catalog.deleteSkill(name);
+        });
         this.app.events.emit({
           scope: "system",
           kind: "settings",
@@ -722,7 +731,10 @@ export class ApiServer {
         const body = await readJson(req);
         const text = String(body.text ?? body.objective ?? "");
         if (!text) return json(res, 400, { error: "text required" });
-        const result = this.app.submitConsole({ text });
+        const definition = z.string().trim().min(1).max(60).optional().parse(body.definition);
+        if (definition && !this.app.store.catalog.listActiveDefinitions().some(d => d.id === definition))
+          throw new HttpError(400, "Unknown or inactive worker: " + definition);
+        const result = this.app.submitConsole({ text, definition });
         void this.app.pump();
         return json(res, 201, result);
       }
@@ -784,6 +796,13 @@ export class ApiServer {
       ) {
         const id = decodeURIComponent(path.split("/")[3]!);
         const spec = parseWorkerDefinition(id, await readJson(req));
+        const availableSkills = new Set(this.app.store.catalog.listSkills().map(s => s.name));
+        for (const name of spec.skills) {
+          if (!availableSkills.has(name)) throw new HttpError(400, "Unknown skill: " + name);
+        }
+        for (const id of spec.mcpServers ?? []) {
+          if (!this.app.settings.mcpServer(id)) throw new HttpError(400, "Unknown app service: " + id);
+        }
         validateModelSelection(this.app, spec);
         this.app.store.catalog.upsertDefinition(spec);
         this.app.events.emit({
