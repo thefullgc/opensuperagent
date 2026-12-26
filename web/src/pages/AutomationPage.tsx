@@ -1,3 +1,4 @@
+import { useConfirm } from "@/components/ui/form-context";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ClockIcon,
@@ -68,6 +69,7 @@ function frequency(cron: string, locale: string) {
 }
 
 export function AutomationPage({ data, notify, onChanged, onTask }: Props) {
+  const ask = useConfirm();
   const locale = useLocale();
   const [repos, setRepos] = useState<RepositoryInfo[]>([]);
   const [state, setState] =
@@ -100,7 +102,9 @@ export function AutomationPage({ data, notify, onChanged, onTask }: Props) {
     return repositories;
   }, []);
   useEffect(() => {
-    void Promise.resolve().then(refreshRepos).catch((e) => notify(String(e), true));
+    void Promise.resolve()
+      .then(refreshRepos)
+      .catch((e) => notify(String(e), true));
     void Promise.resolve().then(load);
     const timer = setInterval(() => {
       if (!document.hidden) void load();
@@ -385,9 +389,15 @@ export function AutomationPage({ data, notify, onChanged, onTask }: Props) {
                             size="sm"
                             variant="ghost"
                             disabled={busy}
-                            onClick={() => {
+                            onClick={async () => {
                               if (
-                                confirm(tr("extensions.remove", { v0: s.id }))
+                                await ask({
+                                  message: tr("extensions.remove", {
+                                    v0: s.id,
+                                  }),
+                                  action: tr("automation.delete"),
+                                  danger: true,
+                                })
                               )
                                 void act(async () => {
                                   await api.deleteSchedule(s.id);
@@ -428,7 +438,7 @@ export function AutomationPage({ data, notify, onChanged, onTask }: Props) {
                                     className="link-button"
                                     onClick={() => onTask(run.taskId!)}
                                   >
-                                    {run.worker || tr("automation.task")} ↗
+                                    {run.agent || tr("automation.task")} ↗
                                   </button>
                                 )}
                               </header>

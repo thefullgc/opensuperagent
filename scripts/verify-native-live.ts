@@ -23,10 +23,10 @@ async function main() {
   const current = new SettingsStore(config.instance.data_root, loadLlmConfig());
   if (!current.ready)
     throw new Error(
-      "Configure Router and Worker LLM routes before running this explicit live test",
+      "Configure Router and Agent LLM routes before running this explicit live test",
     );
   const router = current.resolve("router");
-  const worker = current.resolve("worker", "worker-strong");
+  const agent = current.resolve("agent", "agent-strong");
   const dir = mkdtempSync(join(tmpdir(), "osa-live-native-"));
   const replies: { channel: string; text: string }[] = [];
   const transport = await httpServer(async (req, res) => {
@@ -68,13 +68,13 @@ async function main() {
   config.instance.data_root = dir;
   config.console.listen = "127.0.0.1:0";
   config.router.instructions =
-    "This is an isolated transport verification. For each incoming file creation request, create a coding Task. Do not reply directly. Each Worker must write and read the requested file, then _submit_result with the verified file content. Keep each channel in its own Task.";
+    "This is an isolated transport verification. For each incoming file creation request, create a coding Task. Do not reply directly. Each Agent must write and read the requested file, then _submit_result with the verified file content. Keep each channel in its own Task.";
   const app = new App(config, { legacyLlm: null });
   importSeed(app.store, resolve("seed"));
   const api = new ApiServer(app);
   for (const [id, value] of [
     ["live-router", router],
-    ["live-worker", worker],
+    ["live-agent", agent],
   ] as const)
     app.settings.saveProvider({
       id,
@@ -87,7 +87,7 @@ async function main() {
     });
   app.settings.saveRouting({
     router: { providerId: "live-router", model: router.routerModel },
-    worker: { providerId: "live-worker", model: worker.workerModel },
+    agent: { providerId: "live-agent", model: agent.agentModel },
     profiles: {},
   });
   app.settings.saveAdapter("github", {
@@ -242,7 +242,7 @@ async function main() {
       llm: "real configured provider",
       engine: app.engineMode,
       routerModel: router.routerModel,
-      workerModel: worker.workerModel,
+      agentModel: agent.agentModel,
       durationMs: Date.now() - started,
       acknowledgements,
       results: evidence,

@@ -1,5 +1,6 @@
+import { t as tr } from "../i18n";
 import { useEffect, useState } from "react";
-import { api, type ModelRouting, type RuntimeSettings, type WorkerDefinition } from "../api";
+import { api, type ModelRouting, type RuntimeSettings, type AgentDefinition } from "../api";
 
 /**
  * Settings are needed wherever a profile name must be resolved to
@@ -44,15 +45,22 @@ export function invalidateSettings(): void {
   load();
 }
 
-/** The effective selection of a routing profile: profile override or the default worker. */
+/** The effective selection of a routing profile: profile override or the default agent. */
 export function resolveProfile(
   routing: ModelRouting,
   profile: string,
 ): { providerId: string; model: string; inherited: boolean } | null {
   const own = routing.profiles[profile];
   if (own) return { ...own, inherited: false };
-  if (routing.worker) return { ...routing.worker, inherited: true };
+  if (routing.agent) return { ...routing.agent, inherited: true };
   return null;
+}
+
+export function profileLabel(id: string) {
+  if (id === "agent") return tr("ops.normal");
+  if (id === "agent-strong") return tr("ops.strong");
+  if (id === "agent-fast") return tr("ops.fast");
+  return id;
 }
 
 export interface ModelRef {
@@ -65,12 +73,12 @@ export interface ModelRef {
 }
 
 /**
- * Human-readable model reference for a worker definition.
+ * Human-readable model reference for an agent definition.
  * A pinned provider always renders as provider/model. A routing profile
  * renders as the profile name plus its resolved provider/model when known.
  */
 export function modelRef(
-  definition: Pick<WorkerDefinition, "model" | "modelSelection">,
+  definition: Pick<AgentDefinition, "model" | "modelSelection">,
   settings: RuntimeSettings | null,
 ): ModelRef {
   const pinned = definition.modelSelection;
@@ -84,11 +92,11 @@ export function modelRef(
     };
   }
   const profile = definition.model;
-  if (!settings) return { primary: profile, secondary: "", broken: false };
+  if (!settings) return { primary: profileLabel(profile), secondary: "", broken: false };
   const resolved = resolveProfile(settings.routing, profile);
-  if (!resolved) return { primary: profile, secondary: "", broken: true };
+  if (!resolved) return { primary: profileLabel(profile), secondary: "", broken: true };
   return {
-    primary: profile,
+    primary: profileLabel(profile),
     secondary: `${resolved.providerId}/${resolved.model}${resolved.inherited ? "" : ""}`,
     broken: false,
   };

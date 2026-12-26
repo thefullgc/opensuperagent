@@ -3,7 +3,7 @@ import type { DeliveryService } from "../delivery/index.js";
 import type { SubmitOutcome, TaskResult } from "../types.js";
 
 /** Application task controls. Generic tools execute in Pizza. */
-export class WorkerControls {
+export class AgentControls {
   constructor(
     private readonly store: Store,
     private readonly delivery: DeliveryService,
@@ -124,7 +124,7 @@ export class WorkerControls {
       // of posting raw intermediate results directly to the external chat channel.
       if (task.parentTaskId) {
         // A request for clarification is not terminal, but the lead still
-        // needs an actionable message or both workers can wait forever.
+        // needs an actionable message or both agents can wait forever.
         const parent = this.store.tasks.get(task.parentTaskId);
         if (status === "waiting" && parent && !this.store.tasks.isTerminal(parent.status)) {
           const question = this.store.triggers.insert({

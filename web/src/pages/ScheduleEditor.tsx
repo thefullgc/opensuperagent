@@ -1,3 +1,5 @@
+import { Checkbox } from "@/components/ui/checkbox";
+import { Select } from "@/components/ui/select";
 import { useEffect, useState } from "react";
 import { ClockIcon } from "@phosphor-icons/react";
 import {
@@ -14,14 +16,8 @@ import {
   offsetName,
   type Timing,
 } from "../scheduleTime";
-import { Button } from "../components/ui/button";
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-  DialogDescription,
-} from "../components/ui/dialog";
+
+import { EditorDialog } from "@/components/ui/editor-dialog";
 import { RepositoryDialog } from "./RepositoryDialog";
 
 type Schedules = Awaited<ReturnType<typeof api.schedules>>;
@@ -55,7 +51,9 @@ export function ScheduleEditor({
   const locale = useLocale();
   const { row } = seed;
   const [draft, setDraft] = useState(() => ({
-    id: row?.id ?? "schedule-" + crypto.getRandomValues(new Uint32Array(1))[0].toString(16),
+    id:
+      row?.id ??
+      "schedule-" + crypto.getRandomValues(new Uint32Array(1))[0].toString(16),
     objective: row?.objective ?? seed.objective ?? "",
     enabled: row?.enabled ?? true,
     definition: row?.definition ?? "",
@@ -119,262 +117,223 @@ export function ScheduleEditor({
   }
   return (
     <>
-      <Dialog
-        open
-        onOpenChange={(v) => {
-          if (!v && !busy) close();
-        }}
+      <EditorDialog
+        suspended={manageRepos}
+        className="schedule-editor"
+        close={close}
+        title={row ? tr("automation.edit") : tr("extensions.scheduleAdd")}
+        description={tr("automation.editorHint")}
+        icon={<ClockIcon size={21} />}
+        onSubmit={() => void save()}
+        error={error}
+        busy={busy}
+        disabled={!draft.objective.trim() || !preview.length}
+        aside={
+          <label className="enable-adapter">
+            <Checkbox
+              toggle
+              checked={draft.enabled}
+              onChange={(e) =>
+                setDraft({ ...draft, enabled: e.target.checked })
+              }
+            />
+            {tr("automation.enable")}
+          </label>
+        }
       >
-        <DialogContent className="worker-editor schedule-editor">
-          <DialogHeader>
-            <DialogTitle>
-              {row ? tr("automation.edit") : tr("extensions.scheduleAdd")}
-            </DialogTitle>
-            <DialogDescription>{tr("automation.editorHint")}</DialogDescription>
-          </DialogHeader>
-          <form
-            className="settings-form"
-            onSubmit={(e) => {
-              e.preventDefault();
-              void save();
-            }}
-          >
+        <label>
+          {tr("extensions.scheduleObjective")}
+          <textarea
+            required
+            rows={3}
+            maxLength={4000}
+            placeholder={tr("automation.placeholder")}
+            value={draft.objective}
+            onChange={(e) => setDraft({ ...draft, objective: e.target.value })}
+          />
+        </label>
+        <div className="time-fields">
+          <label>
+            {tr("automation.frequency")}
+            <Select
+              value={timing.mode}
+              onValueChange={(next) =>
+                setTiming({
+                  ...timing,
+                  mode: next as Timing["mode"],
+                  cron,
+                })
+              }
+              options={["weekdays", "daily", "weekly", "custom"].map(
+                (value) => ({ value, label: tr("automation." + value) }),
+              )}
+            />
+          </label>
+          {timing.mode === "weekly" && (
             <label>
-              {tr("extensions.scheduleObjective")}
-              <textarea
-                required
-                rows={3}
-                maxLength={4000}
-                placeholder={tr("automation.placeholder")}
-                value={draft.objective}
-                onChange={(e) =>
-                  setDraft({ ...draft, objective: e.target.value })
+              {tr("automation.day")}
+              <Select
+                value={timing.day}
+                onValueChange={(next) =>
+                  setTiming({ ...timing, day: Number(next) })
                 }
+                options={[1, 2, 3, 4, 5, 6, 0].map((value) => ({
+                  value,
+                  label: new Date(2024, 0, 7 + value).toLocaleDateString(
+                    locale,
+                    { weekday: "long" },
+                  ),
+                }))}
               />
             </label>
-            <div className="time-fields">
-              <label>
-                {tr("automation.frequency")}
-                <select
-                  value={timing.mode}
-                  onChange={(e) =>
-                    setTiming({
-                      ...timing,
-                      mode: e.target.value as Timing["mode"],
-                      cron,
-                    })
-                  }
-                >
-                  {["weekdays", "daily", "weekly", "custom"].map((m) => (
-                    <option key={m} value={m}>
-                      {tr("automation." + m)}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              {timing.mode === "weekly" && (
-                <label>
-                  {tr("automation.day")}
-                  <select
-                    value={timing.day}
-                    onChange={(e) =>
-                      setTiming({ ...timing, day: Number(e.target.value) })
-                    }
-                  >
-                    {[1, 2, 3, 4, 5, 6, 0].map((day) => (
-                      <option key={day} value={day}>
-                        {new Date(2024, 0, 7 + day).toLocaleDateString(locale, {
-                          weekday: "long",
-                        })}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              )}
-              {timing.mode === "custom" ? (
-                <label>
-                  Cron (UTC)
-                  <input
-                    required
-                    maxLength={100}
-                    value={timing.cron}
-                    onChange={(e) =>
-                      setTiming({ ...timing, cron: e.target.value })
-                    }
-                  />
-                </label>
-              ) : (
-                <label>
-                  {tr("automation.time")} · {offsetName(timing.offset)}
-                  <input
-                    required
-                    type="time"
-                    value={timing.at}
-                    onChange={(e) =>
-                      setTiming({ ...timing, at: e.target.value })
-                    }
-                  />
-                </label>
-              )}
-            </div>
-            <div className="schedule-preview" aria-live="polite">
-              {preview.length ? (
-                <>
-                  <span>
-                    <ClockIcon size={15} />
-                    {tr("automation.preview")}
-                  </span>
-                  <div>
-                    {preview.map((d) => (
-                      <time key={d.toISOString()}>{dateFormat.format(d)}</time>
-                    ))}
-                  </div>
-                </>
-              ) : (
-                <span role="alert">{tr("automation.invalidTime")}</span>
-              )}
-            </div>
-            <details
-              open={advanced}
-              onToggle={(e) => setAdvanced(e.currentTarget.open)}
+          )}
+          {timing.mode === "custom" ? (
+            <label>
+              Cron (UTC)
+              <input
+                required
+                maxLength={100}
+                value={timing.cron}
+                onChange={(e) => setTiming({ ...timing, cron: e.target.value })}
+              />
+            </label>
+          ) : (
+            <div
+              className="ui-time"
+              role="group"
+              aria-label={tr("automation.time")}
             >
-              <summary>{tr("automation.advanced")}</summary>
-              <div className="settings-form">
-                <div className="form-columns">
-                  <label>
-                    Worker
-                    <select
-                      value={draft.definition}
-                      onChange={(e) =>
-                        setDraft({ ...draft, definition: e.target.value })
-                      }
-                    >
-                      <option value="">{tr("extensions.autoRoute")}</option>
-                      {data.definitions.map((d) => (
-                        <option key={d.id}>{d.id}</option>
-                      ))}
-                    </select>
-                  </label>
-                  <div>
-                    <div className="repo-label">
-                      <label htmlFor="schedule-repo">
-                        {tr("extensions.tabRepos")}
-                      </label>
-                      <button
-                        type="button"
-                        onClick={() => setManageRepos(true)}
-                      >
-                        {tr("apps.repos")}
-                      </button>
-                    </div>
-                    <select
-                      id="schedule-repo"
-                      value={draft.repoId}
-                      onChange={(e) =>
-                        setDraft({ ...draft, repoId: e.target.value })
-                      }
-                    >
-                      <option value="">{tr("extensions.none")}</option>
-                      {repos.map((r) => (
-                        <option key={r.id} value={r.id}>
-                          {r.name}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-                <label>
-                  {tr("automation.destination")}
-                  <select
-                    value={draft.notifyThread}
-                    onChange={(e) =>
-                      setDraft({ ...draft, notifyThread: e.target.value })
-                    }
-                  >
-                    <option value="">{tr("automation.console")}</option>
-                    {state?.targets.map((t) => (
-                      <option value={t.id} key={t.id}>
-                        {t.source} · {t.id}
-                      </option>
-                    ))}
-                    {draft.notifyThread &&
-                      !state?.targets.some(
-                        (t) => t.id === draft.notifyThread,
-                      ) && (
-                        <option value={draft.notifyThread}>
-                          {draft.notifyThread}
-                        </option>
-                      )}
-                  </select>
-                  <small>{tr("automation.notifyHint")}</small>
-                </label>
-                {timing.mode !== "custom" && (
-                  <label>
-                    {tr("automation.zone")}
-                    <select
-                      value={timing.offset}
-                      onChange={(e) =>
-                        setTiming({ ...timing, offset: Number(e.target.value) })
-                      }
-                    >
-                      {Array.from({ length: 105 }, (_, i) => (i - 48) * 15).map(
-                        (v) => (
-                          <option key={v} value={v}>
-                            {offsetName(v)}
-                          </option>
-                        ),
-                      )}
-                    </select>
-                  </label>
-                )}
-                <label>
-                  {tr("extensions.fieldId")}
-                  <input
-                    required
-                    readOnly={!!row}
-                    maxLength={60}
-                    pattern="[a-zA-Z0-9_\-]+"
-                    value={draft.id}
-                    onInvalid={() => setAdvanced(true)}
-                    onChange={(e) => setDraft({ ...draft, id: e.target.value })}
+              <span>
+                {tr("automation.time")} · {offsetName(timing.offset)}
+              </span>
+              <div>
+                {[24, 60].map((max, i) => (
+                  <Select
+                    key={max}
+                    aria-label={tr(i === 0 ? "ui.hour" : "ui.minute")}
+                    value={timing.at.split(":")[i]}
+                    options={Array.from({ length: max }, (_, j) =>
+                      String(j).padStart(2, "0"),
+                    )}
+                    onValueChange={(v) => {
+                      const parts = timing.at.split(":");
+                      parts[i] = v;
+                      setTiming({ ...timing, at: parts.join(":") });
+                    }}
                   />
-                </label>
+                ))}
               </div>
-            </details>
-            {error && (
-              <p className="error-banner" role="alert">
-                {error}
-              </p>
-            )}
-            <div className="dialog-actions">
-              <label className="enable-adapter">
-                <input
-                  type="checkbox"
-                  checked={draft.enabled}
-                  onChange={(e) =>
-                    setDraft({ ...draft, enabled: e.target.checked })
-                  }
-                />
-                {tr("automation.enable")}
-              </label>
-              <Button
-                type="button"
-                variant="outline"
-                onClick={close}
-                disabled={busy}
-              >
-                {tr("shell.cancel")}
-              </Button>
-              <Button
-                type="submit"
-                disabled={busy || !draft.objective.trim() || !preview.length}
-              >
-                {tr("extensions.save")}
-              </Button>
             </div>
-          </form>
-        </DialogContent>
-      </Dialog>
+          )}
+        </div>
+        <div className="schedule-preview" aria-live="polite">
+          {preview.length ? (
+            <>
+              <span>
+                <ClockIcon size={15} />
+                {tr("automation.preview")}
+              </span>
+              <div>
+                {preview.map((d) => (
+                  <time key={d.toISOString()}>{dateFormat.format(d)}</time>
+                ))}
+              </div>
+            </>
+          ) : (
+            <span role="alert">{tr("automation.invalidTime")}</span>
+          )}
+        </div>
+        <details
+          open={advanced}
+          onToggle={(e) => setAdvanced(e.currentTarget.open)}
+        >
+          <summary>{tr("automation.advanced")}</summary>
+          <div className="settings-form">
+            <div className="form-columns">
+              <label>
+                {tr("ops.agent")}
+                <Select
+                  value={draft.definition}
+                  onValueChange={(next) =>
+                    setDraft({ ...draft, definition: next })
+                  }
+                  options={[
+                    { value: "", label: tr("extensions.autoRoute") },
+                    ...data.definitions.map((d) => d.id),
+                  ]}
+                />
+              </label>
+              <div>
+                <div className="repo-label">
+                  <label htmlFor="schedule-repo">
+                    {tr("extensions.tabRepos")}
+                  </label>
+                  <button type="button" onClick={() => setManageRepos(true)}>
+                    {tr("apps.repos")}
+                  </button>
+                </div>
+                <Select
+                  id="schedule-repo"
+                  value={draft.repoId}
+                  onValueChange={(next) => setDraft({ ...draft, repoId: next })}
+                  options={[
+                    { value: "", label: tr("extensions.none") },
+                    ...repos.map((r) => ({ value: r.id, label: r.name })),
+                  ]}
+                />
+              </div>
+            </div>
+            <label>
+              {tr("automation.destination")}
+              <Select
+                value={draft.notifyThread}
+                onValueChange={(next) =>
+                  setDraft({ ...draft, notifyThread: next })
+                }
+                options={[
+                  { value: "", label: tr("automation.console") },
+                  ...state.targets.map((t) => ({
+                    value: t.id,
+                    label: t.source + " · " + t.id,
+                  })),
+                  ...(draft.notifyThread &&
+                  !state.targets.some((t) => t.id === draft.notifyThread)
+                    ? [draft.notifyThread]
+                    : []),
+                ]}
+              />
+              <small>{tr("automation.notifyHint")}</small>
+            </label>
+            {timing.mode !== "custom" && (
+              <label>
+                {tr("automation.zone")}
+                <Select
+                  value={timing.offset}
+                  onValueChange={(next) =>
+                    setTiming({ ...timing, offset: Number(next) })
+                  }
+                  options={Array.from({ length: 105 }, (_, i) => {
+                    const value = (i - 48) * 15;
+                    return { value, label: offsetName(value) };
+                  })}
+                />
+              </label>
+            )}
+            <label>
+              {tr("extensions.fieldId")}
+              <input
+                required
+                readOnly={!!row}
+                maxLength={60}
+                pattern="[a-zA-Z0-9_\-]+"
+                value={draft.id}
+                onInvalid={() => setAdvanced(true)}
+                onChange={(e) => setDraft({ ...draft, id: e.target.value })}
+              />
+            </label>
+          </div>
+        </details>
+      </EditorDialog>
       {manageRepos && (
         <RepositoryDialog
           repos={repos}

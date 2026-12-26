@@ -20,7 +20,7 @@ describe("storage + routing", () => {
       importSeed(store, join(root, "seed"));
       const base = store.catalog.getDefinition("coding")!;
       const legacy = { ...base, tools: ["read", "exec", "start", "stop", "skill", "submit_result"] };
-      store.db.prepare("UPDATE worker_definitions SET spec=? WHERE id=?")
+      store.db.prepare("UPDATE agent_definitions SET spec=? WHERE id=?")
         .run(JSON.stringify(legacy), legacy.id);
       const task = store.tasks.insert({
         ownerId: "owner", objective: "Preserve the original background requirements", definition: legacy,
@@ -47,7 +47,7 @@ describe("storage + routing", () => {
       const definition = store.catalog.getDefinition("coding")!;
       const { model, ...rest } = definition;
       const legacy = { ...rest, modelProfile: model };
-      store.db.prepare("UPDATE worker_definitions SET spec=? WHERE id=?")
+      store.db.prepare("UPDATE agent_definitions SET spec=? WHERE id=?")
         .run(JSON.stringify(legacy), definition.id);
       const task = store.tasks.insert({
         ownerId: "owner",
@@ -58,7 +58,10 @@ describe("storage + routing", () => {
       });
       store.db.prepare("UPDATE tasks SET definition=? WHERE id=?")
         .run(JSON.stringify({ ...legacy, model: "task-specific-model" }), task.id);
-      store.db.exec("DELETE FROM schema_migrations WHERE version=4");
+      store.db.exec(`
+        ALTER TABLE agent_definitions RENAME TO worker_definitions;
+        DELETE FROM schema_migrations WHERE version IN (4, 13);
+      `);
       store.close();
       store = Store.open(path);
       assert.deepEqual(store.catalog.getDefinition(definition.id), definition);

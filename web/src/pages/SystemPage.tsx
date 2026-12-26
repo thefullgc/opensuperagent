@@ -1,3 +1,6 @@
+import { useConfirm } from "@/components/ui/form-context";
+import { LanguageSelector } from "../components/LanguageSelector";
+import { TranslateIcon } from "@phosphor-icons/react";
 import { t as tr, useLocale } from "../i18n";
 import { useEffect, useState } from "react";
 import {
@@ -17,12 +20,22 @@ import { Button } from "../components/ui/button";
 import { PageHeading } from "../components/shared";
 const healthStatusCopy = {
   ok: { label: "system.healthOk", hint: "system.healthHintOk" },
-  degraded: { label: "system.healthDegraded", hint: "system.healthHintDegraded" },
-  attention: { label: "system.healthAttention", hint: "system.healthHintAttention" },
-  unconfigured: { label: "system.healthUnconfigured", hint: "system.healthHintUnconfigured" },
+  degraded: {
+    label: "system.healthDegraded",
+    hint: "system.healthHintDegraded",
+  },
+  attention: {
+    label: "system.healthAttention",
+    hint: "system.healthHintAttention",
+  },
+  unconfigured: {
+    label: "system.healthUnconfigured",
+    hint: "system.healthHintUnconfigured",
+  },
 } as const;
 
 export function SystemPage({ data }: { data: Overview }) {
+  const ask = useConfirm();
   useLocale();
   const [info, setInfo] = useState<SystemInfo | null>(null);
   const [metrics, setMetrics] = useState<MetricsInfo | null>(null);
@@ -51,195 +64,214 @@ export function SystemPage({ data }: { data: Overview }) {
       <PageHeading
         eyebrow="SYSTEM"
         title={tr("system.title")}
-        description={tr(
-          "system.description",
-        )}
+        description={tr("system.description")}
       />
+      <section className="panel ui-preferences">
+        <h2>
+          <TranslateIcon size={19} />
+          {tr("ui.preferences")}
+        </h2>
+        <LanguageSelector />
+      </section>
       <div className="settings-grid">
-          {info?.health && (
-            <section className="panel settings-panel health-panel">
-              <h2>
-                <ShieldCheckIcon />
-                {tr("system.health")}
-              </h2>
-              <div className="health-status-row">
-                <span className={`state-dot health-dot-${info.health.status}`} />
-                <b>{tr(healthStatusCopy[info.health.status].label)}</b>
-                <span className="muted">
-                  {tr(healthStatusCopy[info.health.status].hint)}
-                </span>
+        {info?.health && (
+          <section className="panel settings-panel health-panel">
+            <h2>
+              <ShieldCheckIcon />
+              {tr("system.health")}
+            </h2>
+            <div className="health-status-row">
+              <span className={`state-dot health-dot-${info.health.status}`} />
+              <b>{tr(healthStatusCopy[info.health.status].label)}</b>
+              <span className="muted">
+                {tr(healthStatusCopy[info.health.status].hint)}
+              </span>
+            </div>
+            <dl>
+              <dt>{tr("system.routerModel")}</dt>
+              <dd>
+                <code>
+                  {info.health.routing.router ?? tr("system.notConfigured")}
+                </code>
+              </dd>
+              <dt>{tr("system.agentModel")}</dt>
+              <dd>
+                <code>
+                  {info.health.routing.agent ?? tr("system.notConfigured")}
+                </code>
+              </dd>
+              <dt>{tr("system.routerQueue")}</dt>
+              <dd>
+                {info.health.queues.router.pending > 0
+                  ? tr("system.pendingAge", {
+                      v0: info.health.queues.router.pending,
+                      v1: info.health.queues.router.oldestSeconds,
+                    })
+                  : tr("system.queueClear")}
+              </dd>
+              <dt>{tr("system.agentQueue")}</dt>
+              <dd>
+                {info.health.queues.agents.pending > 0
+                  ? tr("system.pendingAge", {
+                      v0: info.health.queues.agents.pending,
+                      v1: info.health.queues.agents.oldestSeconds,
+                    })
+                  : tr("system.queueClear")}
+              </dd>
+              <dt>{tr("system.deliveryQueue")}</dt>
+              <dd>
+                {info.health.queues.deliveries.pending > 0
+                  ? tr("system.pendingAge", {
+                      v0: info.health.queues.deliveries.pending,
+                      v1: info.health.queues.deliveries.oldestSeconds,
+                    })
+                  : tr("system.queueClear")}
+              </dd>
+            </dl>
+            {info.health.errors.lastHour > 0 ? (
+              <div className="health-errors">
+                <h3>
+                  {tr("system.errorCount", { v0: info.health.errors.lastHour })}
+                </h3>
+                <ul>
+                  {info.health.errors.recent.map((e, i) => (
+                    <li key={i}>
+                      <code>{e.scope}</code>{" "}
+                      <span className="muted">
+                        {new Date(e.createdAt).toLocaleTimeString()}
+                      </span>
+                      <p>{e.summary}</p>
+                    </li>
+                  ))}
+                </ul>
               </div>
-              <dl>
-                <dt>{tr("system.routerModel")}</dt>
-                <dd>
-                  <code>{info.health.routing.router ?? tr("system.notConfigured")}</code>
-                </dd>
-                <dt>{tr("system.workerModel")}</dt>
-                <dd>
-                  <code>{info.health.routing.worker ?? tr("system.notConfigured")}</code>
-                </dd>
-                <dt>{tr("system.routerQueue")}</dt>
-                <dd>
-                  {info.health.queues.router.pending > 0
-                    ? tr("system.pendingAge", {
-                        v0: info.health.queues.router.pending,
-                        v1: info.health.queues.router.oldestSeconds,
-                      })
-                    : tr("system.queueClear")}
-                </dd>
-                <dt>{tr("system.workerQueue")}</dt>
-                <dd>
-                  {info.health.queues.workers.pending > 0
-                    ? tr("system.pendingAge", {
-                        v0: info.health.queues.workers.pending,
-                        v1: info.health.queues.workers.oldestSeconds,
-                      })
-                    : tr("system.queueClear")}
-                </dd>
-                <dt>{tr("system.deliveryQueue")}</dt>
-                <dd>
-                  {info.health.queues.deliveries.pending > 0
-                    ? tr("system.pendingAge", {
-                        v0: info.health.queues.deliveries.pending,
-                        v1: info.health.queues.deliveries.oldestSeconds,
-                      })
-                    : tr("system.queueClear")}
-                </dd>
-              </dl>
-              {info.health.errors.lastHour > 0 ? (
-                <div className="health-errors">
-                  <h3>
-                    {tr("system.errorCount", { v0: info.health.errors.lastHour })}
-                  </h3>
-                  <ul>
-                    {info.health.errors.recent.map((e, i) => (
-                      <li key={i}>
-                        <code>{e.scope}</code>{" "}
-                        <span className="muted">
-                          {new Date(e.createdAt).toLocaleTimeString()}
-                        </span>
-                        <p>{e.summary}</p>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              ) : (
-                <p className="muted">{tr("system.noRecentErrors")}</p>
-              )}
-            </section>
-          )}
+            ) : (
+              <p className="muted">{tr("system.noRecentErrors")}</p>
+            )}
+          </section>
+        )}
+        <section className="panel settings-panel">
+          <h2>
+            <CpuIcon />
+            {tr("system.instance")}{" "}
+          </h2>
+          {error && <div className="error-banner">{error}</div>}
+          <dl>
+            <dt>{tr("system.runMode")}</dt>
+            <dd>
+              {data.agent === "llm"
+                ? tr("system.modeLlm")
+                : tr("system.modeUnconfigured")}
+            </dd>
+            <dt>{tr("system.listen")}</dt>
+            <dd>{info?.listen ?? tr("system.loading")}</dd>
+            <dt>{tr("system.dataDir")}</dt>
+            <dd>
+              <code>{info?.dataRoot ?? tr("system.loading")}</code>
+            </dd>
+            <dt>{tr("system.capacity")}</dt>
+            <dd>
+              {data.stats.active} / {data.stats.capacity}
+            </dd>
+            <dt>
+              {tr("ops.agent")} / {tr("nav.skills")}
+            </dt>
+            <dd>
+              {data.definitions.length} / {data.skills.length}
+            </dd>
+          </dl>
+        </section>
+        <section className="panel settings-panel">
+          <h2>
+            <ShieldCheckIcon />
+            {tr("system.connection")}{" "}
+          </h2>
+          <p className="muted">{tr("system.tokenNote")}</p>
+          <Button
+            variant="outline"
+            onClick={() => {
+              void api
+                .logout()
+                .catch(() => undefined)
+                .finally(() => {
+                  setToken("");
+                  location.reload();
+                });
+            }}
+          >
+            {tr("system.logout")} <ArrowUpRightIcon />
+          </Button>
+          <dl>
+            <dt>{tr("system.unknownOps")}</dt>
+            <dd>{info?.unknownOps ?? 0}</dd>
+            <dt>{tr("system.pendingDeliveries")}</dt>
+            <dd>{info?.pendingDeliveries ?? 0}</dd>
+            <dt>{tr("system.externalChannels")}</dt>
+            <dd>{tr("system.seeConnections")}</dd>
+          </dl>
+        </section>
+        {metrics && (
           <section className="panel settings-panel">
             <h2>
               <CpuIcon />
-              {tr("system.instance")}{" "}
+              {tr("system.usageTitle")}
             </h2>
-            {error && <div className="error-banner">{error}</div>}
             <dl>
-              <dt>{tr("system.runMode")}</dt>
+              <dt>{tr("system.tokensInput")}</dt>
+              <dd>{metrics.tokens.inputTokens.toLocaleString()}</dd>
+              <dt>{tr("system.tokensOutput")}</dt>
+              <dd>{metrics.tokens.outputTokens.toLocaleString()}</dd>
+              <dt>{tr("system.estimatedCost")}</dt>
+              <dd>${metrics.tokens.estimatedCostUsd.toFixed(4)}</dd>
+              <dt>{tr("details.collaboration")}</dt>
               <dd>
-                {data.agent === "llm"
-                  ? tr("system.modeLlm")
-                  : tr("system.modeUnconfigured")}
+                {metrics.tasks.subtasks} {tr("system.subtasks")}
               </dd>
-              <dt>{tr("system.listen")}</dt>
-              <dd>{info?.listen ?? tr("system.loading")}</dd>
-              <dt>{tr("system.dataDir")}</dt>
+              <dt>{tr("system.mcpSummary")}</dt>
               <dd>
-                <code>{info?.dataRoot ?? tr("system.loading")}</code>
-              </dd>
-              <dt>{tr("system.capacity")}</dt>
-              <dd>
-                {data.stats.active} / {data.stats.capacity}
-              </dd>
-              <dt>Worker / {tr("nav.skills")}</dt>
-              <dd>
-                {data.definitions.length} / {data.skills.length}
+                {metrics.mcp.connected}/{metrics.mcp.configured} (
+                {metrics.mcp.tools} {tr("system.mcpTools")})
               </dd>
             </dl>
-          </section>
-          <section className="panel settings-panel">
-            <h2>
-              <ShieldCheckIcon />
-              {tr("system.connection")}{" "}
-            </h2>
-            <p className="muted">
-              {tr("system.tokenNote")}
-            </p>
             <Button
               variant="outline"
-              onClick={() => {
+              disabled={gcBusy}
+              onClick={async () => {
+                if (
+                  !(await ask({
+                    message: tr("ui.gc"),
+                    action: tr("system.runGc"),
+                    danger: true,
+                  }))
+                )
+                  return;
+                setGcBusy(true);
                 void api
-                  .logout()
-                  .catch(() => undefined)
-                  .finally(() => {
-                    setToken("");
-                    location.reload();
-                  });
+                  .runGc()
+                  .then((r) => {
+                    setGcNote(
+                      tr("system.gcDone", {
+                        v0: r.journalDeleted,
+                        v1: r.blobsDeleted,
+                        v2: r.workspacesCleaned,
+                      }),
+                    );
+                    return api.metrics().then(setMetrics);
+                  })
+                  .catch((e) => setGcNote(String(e)))
+                  .finally(() => setGcBusy(false));
               }}
             >
-              {tr("system.logout")}{" "}
-              <ArrowUpRightIcon />
+              <ArrowClockwiseIcon /> {tr("system.runGc")}
             </Button>
-            <dl>
-              <dt>{tr("system.unknownOps")}</dt>
-              <dd>{info?.unknownOps ?? 0}</dd>
-              <dt>{tr("system.pendingDeliveries")}</dt>
-              <dd>{info?.pendingDeliveries ?? 0}</dd>
-              <dt>{tr("system.externalChannels")}</dt>
-              <dd>{tr("system.seeConnections")}</dd>
-            </dl>
+            {gcNote && (
+              <p className="muted" style={{ marginTop: 8 }}>
+                {gcNote}
+              </p>
+            )}
           </section>
-          {metrics && (
-            <section className="panel settings-panel">
-              <h2>
-                <CpuIcon />
-                {tr("system.usageTitle")}
-              </h2>
-              <dl>
-                <dt>{tr("system.tokensInput")}</dt>
-                <dd>{metrics.tokens.inputTokens.toLocaleString()}</dd>
-                <dt>{tr("system.tokensOutput")}</dt>
-                <dd>{metrics.tokens.outputTokens.toLocaleString()}</dd>
-                <dt>{tr("system.estimatedCost")}</dt>
-                <dd>${metrics.tokens.estimatedCostUsd.toFixed(4)}</dd>
-                <dt>{tr("details.collaboration")}</dt>
-                <dd>
-                  {metrics.tasks.subtasks}{" "}
-                  {tr("system.subtasks")}
-                </dd>
-                <dt>{tr("system.mcpSummary")}</dt>
-                <dd>
-                  {metrics.mcp.connected}/{metrics.mcp.configured} ({metrics.mcp.tools}{" "}
-                  {tr("system.mcpTools")})
-                </dd>
-              </dl>
-              <Button
-                variant="outline"
-                disabled={gcBusy}
-                onClick={() => {
-                  setGcBusy(true);
-                  void api
-                    .runGc()
-                    .then((r) => {
-                      setGcNote(
-                        tr("system.gcDone", {
-                          v0: r.journalDeleted,
-                          v1: r.blobsDeleted,
-                          v2: r.workspacesCleaned,
-                        }),
-                      );
-                      return api.metrics().then(setMetrics);
-                    })
-                    .catch((e) => setGcNote(String(e)))
-                    .finally(() => setGcBusy(false));
-                }}
-              >
-                <ArrowClockwiseIcon /> {tr("system.runGc")}
-              </Button>
-              {gcNote && <p className="muted" style={{ marginTop: 8 }}>{gcNote}</p>}
-            </section>
-          )}
-        </div>
+        )}
+      </div>
     </>
   );
 }

@@ -4,7 +4,7 @@ import {
   RECAP_LIMITS,
   formatEarlierInputs,
   type EarlierInput,
-} from "../src/worker/recap.js";
+} from "../src/agent/recap.js";
 
 const entry = (id: string, text: string): EarlierInput => ({
   id,
@@ -12,7 +12,7 @@ const entry = (id: string, text: string): EarlierInput => ({
   text,
 });
 
-describe("worker recap", () => {
+describe("agent recap", () => {
   it("renders nothing without processed inputs", () => {
     assert.equal(formatEarlierInputs([]), "");
   });

@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { providerRoot } from "./endpoint.js";
 import type { LlmConfig } from "./types.js";
 
 export function loadLlmConfig(
@@ -12,8 +13,10 @@ export function loadLlmConfig(
     process.env.OPENSUPERAGENT_LLM_BASE_URL ?? "https://api.deepseek.com";
   const routerModel =
     process.env.OPENSUPERAGENT_LLM_ROUTER_MODEL ?? "deepseek-flash";
-  const workerModel =
-    process.env.OPENSUPERAGENT_LLM_WORKER_MODEL ?? "deepseek-flash";
+  const agentModel =
+    process.env.OPENSUPERAGENT_LLM_AGENT_MODEL ??
+    process.env.OPENSUPERAGENT_LLM_WORKER_MODEL ??
+    "deepseek-flash";
 
   const secretPaths = [
     resolve(cwd, "secrets/llm.json"),
@@ -24,6 +27,7 @@ export function loadLlmConfig(
     if (!existsSync(p)) continue;
     const raw = JSON.parse(readFileSync(p, "utf8")) as Partial<LlmConfig> & {
       api_key?: string;
+      workerModel?: string;
     };
     const apiKey = raw.apiKey ?? raw.api_key ?? fromEnvKey;
     if (!apiKey) continue;
@@ -33,7 +37,7 @@ export function loadLlmConfig(
       baseUrl: raw.baseUrl ?? baseUrl,
       apiKey,
       routerModel: raw.routerModel ?? routerModel,
-      workerModel: raw.workerModel ?? workerModel,
+      agentModel: raw.agentModel ?? raw.workerModel ?? agentModel,
       maxTokens: raw.maxTokens ?? 8192,
     };
   }
@@ -44,7 +48,7 @@ export function loadLlmConfig(
     baseUrl,
     apiKey: fromEnvKey,
     routerModel,
-    workerModel,
+    agentModel,
     maxTokens: 8192,
   };
 }
@@ -72,29 +76,44 @@ export class LlmClient {
               : {}),
             "Content-Type": "application/json",
           };
-    const response = await fetch(
-      `${this.config.baseUrl.replace(/\/$/, "")}${path}`,
-      {
-        ...init,
-        headers,
-        redirect: "error",
-        signal: AbortSignal.timeout(120000),
-      },
-    );
+    const root = providerRoot(this.config.baseUrl, this.config.protocol);
+    const version = this.config.protocol === "anthropic" ? "/v1" : "";
+    const response = await fetch(`${root}${version}${path}`, {
+      ...init,
+      headers,
+      redirect: "error",
+      signal: AbortSignal.timeout(20000),
+    });
     if (!response.ok)
       throw new Error(
         `LLM provider ${this.config.provider} returned HTTP ${response.status}`,
       );
-    return (await response.json()) as T;
+    try {
+      return (await response.json()) as T;
+    } catch {
+      // A parser error can contain raw gateway output.
+      throw new Error("Invalid JSON response from model provider");
+    }
   }
 
   async models(): Promise<string[]> {
-    const data = await this.request<{ data?: { id: unknown }[] }>("/models", {
+    const result = await this.request<{ data?: unknown[] }>("/models", {
       method: "GET",
     });
-    return (data.data ?? [])
-      .map((m) => m.id)
-      .filter((id): id is string => typeof id === "string");
+    if (!Array.isArray(result?.data))
+      throw new Error("Invalid model list response");
+    const models = result.data.flatMap((entry) => {
+      if (
+        !entry ||
+        typeof entry !== "object" ||
+        !("id" in entry) ||
+        typeof entry.id !== "string"
+      )
+        return [];
+      const id = entry.id.trim();
+      return id && id.length <= 200 ? [id] : [];
+    });
+    return [...new Set(models)];
   }
 
   async test(model: string): Promise<void> {

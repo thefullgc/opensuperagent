@@ -51,7 +51,7 @@ export interface ModelSelection {
   model: string;
 }
 
-export interface WorkerDefinitionSpec {
+export interface AgentDefinitionSpec {
   id: string;
   description: string;
   systemPrompt: string;
@@ -66,9 +66,9 @@ export interface WorkerDefinitionSpec {
    * `model` as a routing profile.
    */
   modelSelection?: ModelSelection;
-  /** MCP server IDs mounted onto this Worker via the native `_mcp` CLI command. */
+  /** MCP server IDs mounted onto this Agent via the native `_mcp` CLI command. */
   mcpServers?: string[];
-  /** When true, Worker may spawn & manage child subtasks via `_subtask`. */
+  /** When true, Agent may spawn & manage child subtasks via `_subtask`. */
   canSpawnSubtasks?: boolean;
 }
 
@@ -112,7 +112,7 @@ export interface Task {
   id: string;
   ownerId: string;
   objective: string;
-  definition: WorkerDefinitionSpec;
+  definition: AgentDefinitionSpec;
   originTriggerId: string;
   workspacePath: string;
   branch: string | null;

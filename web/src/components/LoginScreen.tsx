@@ -1,3 +1,4 @@
+import { SecretInput } from "@/components/ui/secret-input";
 import { t as tr, useLocale } from "../i18n";
 import { useState, type FormEvent } from "react";
 import { KeyIcon, RocketLaunchIcon } from "@phosphor-icons/react";
@@ -52,7 +53,7 @@ export function LoginScreen({ onLogin }: { onLogin: () => void }) {
         </label>
         <label>
           {tr("login.password")}
-          <input
+          <SecretInput
             required
             type="password"
             autoComplete="current-password"

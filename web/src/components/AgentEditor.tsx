@@ -1,29 +1,28 @@
+import { Tabs } from "radix-ui";
+import { useConfirm } from "@/components/ui/form-context";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Select } from "@/components/ui/select";
 import { t as tr, useLocale } from "../i18n";
 import { useEffect, useState, type FormEvent } from "react";
-import { FloppyDiskIcon, RobotIcon } from "@phosphor-icons/react";
-import { api, type RuntimeSettings, type WorkerDefinition } from "../api";
+import { RobotIcon } from "@phosphor-icons/react";
+import { api, type RuntimeSettings, type AgentDefinition } from "../api";
+import { profileLabel } from "../lib/modelref";
 import { Button } from "./ui/button";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from "./ui/dialog";
+import { EditorDialog } from "@/components/ui/editor-dialog";
 
-const WORKER_TOOLS = ["_read", "_write", "_edit", "_skill"];
+const AGENT_TOOLS = ["_read", "_write", "_edit", "_skill"];
 const TOOL_LABELS: Record<string, string> = {
-  _read: "workers.toolRead",
-  _write: "workers.toolWrite",
-  _edit: "workers.toolEdit",
-  _skill: "workers.toolSkill",
+  _read: "agents.toolRead",
+  _write: "agents.toolWrite",
+  _edit: "agents.toolEdit",
+  _skill: "agents.toolSkill",
 };
 
 type Draft = {
   id: string;
   description: string;
   systemPrompt: string;
-  /** Either a routing profile (worker) or a pinned provider/model ref. */
+  /** Either a routing profile (agent) or a pinned provider/model ref. */
   modelChoice: string;
   tools: string[];
   skills: string[];
@@ -32,13 +31,13 @@ type Draft = {
   canSpawnSubtasks: boolean;
 };
 
-function choiceOf(definition: WorkerDefinition | null): string {
+function choiceOf(definition: AgentDefinition | null): string {
   if (definition?.modelSelection)
     return `${definition.modelSelection.providerId}/${definition.modelSelection.model}`;
-  return definition?.model ?? "worker";
+  return definition?.model ?? "agent";
 }
 
-function draftFrom(definition: WorkerDefinition | null): Draft {
+function draftFrom(definition: AgentDefinition | null): Draft {
   return {
     id: definition?.id ?? "",
     description: definition?.description ?? "",
@@ -60,7 +59,7 @@ function parseChoice(choice: string): {
   const slash = choice.indexOf("/");
   if (slash > 0)
     return {
-      model: "worker",
+      model: "agent",
       modelSelection: {
         providerId: choice.slice(0, slash),
         model: choice.slice(slash + 1),
@@ -69,8 +68,10 @@ function parseChoice(choice: string): {
   return { model: choice, modelSelection: null };
 }
 
-export function WorkerEditor({
+export function AgentEditor({
+  existingIds,
   definition,
+  restoring = false,
   skills,
   skillDescriptions = {},
   profiles = [],
@@ -78,8 +79,10 @@ export function WorkerEditor({
   onOpenChange,
   onSaved,
 }: {
-  /** Null creates a new worker. */
-  definition: WorkerDefinition | null;
+  existingIds: string[];
+  /** Null creates a new agent. */
+  definition: AgentDefinition | null;
+  restoring?: boolean;
   skills: string[];
   /** Skill name → description, shown next to each skill option. */
   skillDescriptions?: Record<string, string>;
@@ -89,7 +92,9 @@ export function WorkerEditor({
   onOpenChange: (open: boolean) => void;
   onSaved: () => void;
 }) {
+  const ask = useConfirm();
   useLocale();
+  const [tab, setTab] = useState("basic");
   const editing = definition != null;
   const [draft, setDraft] = useState<Draft>(() => draftFrom(definition));
   const [settings, setSettings] = useState<RuntimeSettings | null>(null);
@@ -103,6 +108,9 @@ export function WorkerEditor({
 
   useEffect(() => {
     if (open) {
+      setTab("basic");
+      setAppFilter("");
+      setSkillFilter("");
       setDraft(draftFrom(definition));
       setError("");
       void api
@@ -125,15 +133,67 @@ export function WorkerEditor({
   const serverIds = [
     ...new Set([...servers.map((s) => s.id), ...draft.mcpServers]),
   ];
+  const modelOptions = [
+    ...[...new Set(["agent", ...profiles])].map((value) => ({
+      value,
+      label: profileLabel(value),
+      group: tr("agents.modelGroupProfiles"),
+    })),
+    ...(settings?.providers ?? []).flatMap((provider) =>
+      provider.models.map((model) => ({
+        value: provider.id + "/" + model,
+        label: provider.id + "/" + model,
+        group: tr("agents.modelGroupPinned"),
+      })),
+    ),
+  ];
+  if (!modelOptions.some((o) => o.value === draft.modelChoice))
+    modelOptions.push({
+      value: draft.modelChoice,
+      label: draft.modelChoice,
+      group: "",
+    });
   const skillChoices = [...new Set([...skills, ...draft.skills])];
+  const matchingSkills = skillChoices.filter((skill) =>
+    (skill + " " + tr(skillDescriptions[skill] ?? ""))
+      .toLowerCase()
+      .includes(skillFilter.toLowerCase()),
+  );
 
   const save = async (event: FormEvent) => {
     event.preventDefault();
+    if (
+      !/^[a-zA-Z0-9_-]+$/.test(draft.id) ||
+      !draft.description.trim() ||
+      !draft.systemPrompt.trim()
+    ) {
+      setTab("basic");
+      setError(tr("ui.basicRequired"));
+      return;
+    }
+    if (!editing && existingIds.includes(draft.id.trim())) {
+      setTab("basic");
+      setError(tr("ui.duplicateAgent"));
+      return;
+    }
+    if (!tools.length) {
+      setTab("permissions");
+      setError(tr("agents.error.toolsRequired"));
+      return;
+    }
     setBusy(true);
     setError("");
     try {
-      if (!tools.length) throw new Error(tr("workers.error.toolsRequired"));
       const { model, modelSelection } = parseChoice(draft.modelChoice);
+      if (
+        restoring &&
+        !(await ask({
+          message: tr("ops.restorePrompt", { v0: draft.id }),
+          action: tr("ops.restore"),
+          danger: false,
+        }))
+      )
+        return;
       await api.saveDefinition(draft.id.trim(), {
         description: draft.description.trim(),
         systemPrompt: draft.systemPrompt,
@@ -155,17 +215,32 @@ export function WorkerEditor({
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="worker-editor">
-        <DialogHeader>
-          <DialogTitle>
-            <RobotIcon size={18} />
-            {editing ? tr("workers.editTitle") : tr("workers.createTitle")}
-          </DialogTitle>
-          <DialogDescription>{tr("workers.editorBody")}</DialogDescription>
-        </DialogHeader>
-        <form className="settings-form" onSubmit={save}>
-          {error && <div className="error-banner">{error}</div>}
+    <EditorDialog
+      className="agent-editor"
+      open={open}
+      close={() => onOpenChange(false)}
+      title={
+        editing
+          ? tr("agents.editTitle") + " · " + draft.id
+          : tr("agents.createTitle")
+      }
+      description={tr("agents.editorBody")}
+      icon={<RobotIcon size={21} />}
+      busy={busy}
+      error={error}
+      dirty={JSON.stringify(draft) !== JSON.stringify(draftFrom(definition))}
+      saveLabel={tr(restoring ? "ops.restore" : "agents.save")}
+      onSubmit={save}
+    >
+      <Tabs.Root className="ui-editor-tabs" value={tab} onValueChange={setTab}>
+        <Tabs.List aria-label={tr("nav.agents")}>
+          {["basic", "permissions", "capabilities"].map((key) => (
+            <Tabs.Trigger key={key} value={key}>
+              {tr("ui." + key)}
+            </Tabs.Trigger>
+          ))}
+        </Tabs.List>
+        <Tabs.Content value="basic">
           {!editing && !draft.description && !draft.systemPrompt && (
             <Button
               type="button"
@@ -174,33 +249,35 @@ export function WorkerEditor({
                 setDraft({
                   ...draft,
                   id: draft.id,
-                  description: tr("workers.leadDescription"),
-                  systemPrompt: tr("workers.leadPrompt"),
+                  description: tr("agents.leadDescription"),
+                  systemPrompt: tr("agents.leadPrompt"),
                   canSpawnSubtasks: true,
                 })
               }
             >
-              {tr("workers.leadTemplate")}
+              {tr("agents.leadTemplate")}
             </Button>
           )}
           <label>
-            {tr("workers.field.id")}
-            <small>{tr("workers.field.idHint")}</small>
+            {tr("agents.field.id")}
+            <small>{tr("agents.field.idHint")}</small>
             <input
               required
               maxLength={60}
               pattern="[a-zA-Z0-9_\-]+"
               disabled={editing}
+              placeholder="code-review"
               value={draft.id}
               onChange={(e) => setDraft({ ...draft, id: e.target.value })}
             />
           </label>
           <label>
-            {tr("workers.field.description")}
-            <small>{tr("workers.field.descriptionHint")}</small>
+            {tr("agents.field.description")}
+            <small>{tr("agents.field.descriptionHint")}</small>
             <input
               required
               maxLength={2000}
+              placeholder={tr("ui.exampleRole")}
               value={draft.description}
               onChange={(e) =>
                 setDraft({ ...draft, description: e.target.value })
@@ -208,132 +285,135 @@ export function WorkerEditor({
             />
           </label>
           <label>
-            {tr("workers.field.systemPrompt")}
-            <small>{tr("workers.field.systemPromptHint")}</small>
+            {tr("agents.field.systemPrompt")}
+            <small>{tr("agents.field.systemPromptHint")}</small>
             <textarea
               required
-              rows={8}
+              rows={7}
+              placeholder={tr("ui.examplePrompt")}
               value={draft.systemPrompt}
               onChange={(e) =>
                 setDraft({ ...draft, systemPrompt: e.target.value })
               }
             />
           </label>
+        </Tabs.Content>
+        <Tabs.Content value="permissions">
           <div className="form-columns">
             <label>
-              {tr("workers.field.model")}
-              <select
+              {tr("agents.field.model")}
+              <Select
                 value={draft.modelChoice}
-                onChange={(e) =>
-                  setDraft({ ...draft, modelChoice: e.target.value })
+                onValueChange={(next) =>
+                  setDraft({ ...draft, modelChoice: next })
                 }
-              >
-                <optgroup label={tr("workers.modelGroupProfiles")}>
-                  {[...new Set(["worker", ...profiles])].map((profile) => (
-                    <option key={profile} value={profile}>
-                      {profile}
-                    </option>
-                  ))}
-                </optgroup>
-                <optgroup label={tr("workers.modelGroupPinned")}>
-                  {(settings?.providers ?? []).flatMap((provider) =>
-                    provider.models.map((model) => (
-                      <option
-                        key={`${provider.id}/${model}`}
-                        value={`${provider.id}/${model}`}
-                      >
-                        {provider.id}/{model}
-                      </option>
-                    )),
-                  )}
-                </optgroup>
-                {![...new Set(["worker", ...profiles])].includes(
-                  draft.modelChoice,
-                ) &&
-                  !(settings?.providers ?? []).some((provider) =>
-                    provider.models.some(
-                      (model) =>
-                        `${provider.id}/${model}` === draft.modelChoice,
-                    ),
-                  ) && (
-                    <option value={draft.modelChoice}>
-                      {draft.modelChoice}
-                    </option>
-                  )}
-              </select>
+                options={modelOptions}
+              />
             </label>
             <label>
-              {tr("workers.field.allowShell")}
-              <select
+              {tr("agents.field.allowShell")}
+              <Select
                 value={draft.allowShell ? "true" : "false"}
-                onChange={(e) =>
-                  setDraft({ ...draft, allowShell: e.target.value === "true" })
+                onValueChange={(next) =>
+                  setDraft({ ...draft, allowShell: next === "true" })
                 }
-              >
-                <option value="false">{tr("workers.shellOff")}</option>
-                <option value="true">{tr("workers.shellOn")}</option>
-              </select>
+                options={[
+                  { value: "false", label: tr("agents.shellOff") },
+                  { value: "true", label: tr("agents.shellOn") },
+                ]}
+              />
             </label>
           </div>
           <fieldset className="agent-checks">
+            <legend>{tr("agents.field.tools")}</legend>
+            <div className="check-list">
+              {AGENT_TOOLS.map((tool) => (
+                <label key={tool} className="check-row">
+                  <Checkbox
+                    disabled={tool === "_skill" && !!draft.skills.length}
+                    checked={tools.includes(tool)}
+                    onChange={(e) =>
+                      setDraft({
+                        ...draft,
+                        tools: e.target.checked
+                          ? [...draft.tools, tool]
+                          : draft.tools.filter((name) => name !== tool),
+                      })
+                    }
+                  />
+                  <code>{tool}</code>
+                  <small>{tr(TOOL_LABELS[tool] ?? tool)}</small>
+                </label>
+              ))}
+            </div>
+          </fieldset>
+          <label className="check-row">
+            <Checkbox
+              toggle
+              checked={draft.canSpawnSubtasks}
+              onChange={(e) =>
+                setDraft({ ...draft, canSpawnSubtasks: e.target.checked })
+              }
+            />
+            <span>{tr("agents.field.canSpawnSubtasks")}</span>
+          </label>
+        </Tabs.Content>
+        <Tabs.Content value="capabilities">
+          <fieldset className="agent-checks">
             <legend>
-              {tr("workers.field.skills")} · {draft.skills.length}
+              {tr("agents.field.skills")} · {draft.skills.length}
             </legend>
-            <small>{tr("workers.skillHint")}</small>
+            <small>{tr("agents.skillHint")}</small>
             {skillChoices.length > 4 && (
               <input
                 className="check-filter"
                 type="search"
-                placeholder={tr("workers.filterSkills")}
-                aria-label={tr("workers.filterSkills")}
+                placeholder={tr("agents.filterSkills")}
+                aria-label={tr("agents.filterSkills")}
                 value={skillFilter}
                 onChange={(e) => setSkillFilter(e.target.value)}
               />
             )}
             <div className="check-list">
-              {skillChoices
-                .filter((skill) =>
-                  (skill + " " + tr(skillDescriptions[skill] ?? ""))
-                    .toLowerCase()
-                    .includes(skillFilter.toLowerCase()),
-                )
-                .map((skill) => (
-                  <label key={skill} className="check-row">
-                    <input
-                      type="checkbox"
-                      checked={draft.skills.includes(skill)}
-                      onChange={(e) =>
-                        setDraft({
-                          ...draft,
-                          skills: e.target.checked
-                            ? [...draft.skills, skill]
-                            : draft.skills.filter((name) => name !== skill),
-                        })
-                      }
-                    />
-                    <span className="check-name">{skill}</span>
-                    {!skills.includes(skill) && (
-                      <small>{tr("workers.missing")}</small>
-                    )}
-                    {skillDescriptions[skill] && (
-                      <small>{tr(skillDescriptions[skill])}</small>
-                    )}
-                  </label>
-                ))}
+              {!matchingSkills.length && !!skillChoices.length && (
+                <small>{tr("ui.noMatch")}</small>
+              )}
+              {matchingSkills.map((skill) => (
+                <label key={skill} className="check-row">
+                  <Checkbox
+                    checked={draft.skills.includes(skill)}
+                    onChange={(e) =>
+                      setDraft({
+                        ...draft,
+                        skills: e.target.checked
+                          ? [...draft.skills, skill]
+                          : draft.skills.filter((name) => name !== skill),
+                      })
+                    }
+                  />
+                  <span className="check-name">{skill}</span>
+                  {!skills.includes(skill) && (
+                    <small>{tr("agents.missing")}</small>
+                  )}
+                  {skillDescriptions[skill] && (
+                    <small>{tr(skillDescriptions[skill])}</small>
+                  )}
+                </label>
+              ))}
             </div>
             {!skillChoices.length && (
-              <p className="muted">{tr("workers.noSkills")}</p>
+              <p className="muted">{tr("agents.noSkills")}</p>
             )}
           </fieldset>
           <fieldset className="agent-checks">
             <legend>
-              {tr("workers.field.mcpServers")} · {draft.mcpServers.length}
+              {tr("agents.field.mcpServers")} · {draft.mcpServers.length}
             </legend>
-            <small>{tr("workers.appHint")}</small>
+            <small>{tr("agents.appHint")}</small>
             {!settings ? (
               <small>{tr("shell.loading")}</small>
             ) : !serverIds.length ? (
-              <p className="muted">{tr("workers.noMcpServers")}</p>
+              <p className="muted">{tr("agents.noMcpServers")}</p>
             ) : (
               <>
                 {serverIds.length > 4 && (
@@ -342,8 +422,8 @@ export function WorkerEditor({
                     type="search"
                     value={appFilter}
                     onChange={(e) => setAppFilter(e.target.value)}
-                    placeholder={tr("workers.appSearch")}
-                    aria-label={tr("workers.appSearch")}
+                    placeholder={tr("agents.appSearch")}
+                    aria-label={tr("agents.appSearch")}
                   />
                 )}
                 <div className="check-list">
@@ -363,8 +443,7 @@ export function WorkerEditor({
                       return null;
                     return (
                       <label key={id} className="check-row">
-                        <input
-                          type="checkbox"
+                        <Checkbox
                           checked={mounted}
                           disabled={!server?.enabled && !mounted}
                           onChange={(e) =>
@@ -385,7 +464,7 @@ export function WorkerEditor({
                                     ? (status?.state ?? "idle")
                                     : "disabled"),
                               )
-                            : tr("workers.missing")}
+                            : tr("agents.missing")}
                           {names.length > 0 && " · " + names.join(", ")}
                         </small>
                       </label>
@@ -395,55 +474,8 @@ export function WorkerEditor({
               </>
             )}
           </fieldset>
-          <fieldset className="agent-checks">
-            <legend>{tr("workers.field.tools")}</legend>
-            <div className="check-list">
-              {WORKER_TOOLS.map((tool) => (
-                <label key={tool} className="check-row">
-                  <input
-                    type="checkbox"
-                    disabled={tool === "_skill" && !!draft.skills.length}
-                    checked={tools.includes(tool)}
-                    onChange={(e) =>
-                      setDraft({
-                        ...draft,
-                        tools: e.target.checked
-                          ? [...draft.tools, tool]
-                          : draft.tools.filter((name) => name !== tool),
-                      })
-                    }
-                  />
-                  <code>{tool}</code>
-                  <small>{tr(TOOL_LABELS[tool] ?? tool)}</small>
-                </label>
-              ))}
-            </div>
-          </fieldset>
-          <label className="check-row">
-            <input
-              type="checkbox"
-              checked={draft.canSpawnSubtasks}
-              onChange={(e) =>
-                setDraft({ ...draft, canSpawnSubtasks: e.target.checked })
-              }
-            />
-            <span>{tr("workers.field.canSpawnSubtasks")}</span>
-          </label>
-          <div className="dialog-actions">
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => onOpenChange(false)}
-            >
-              {tr("shell.cancel")}
-            </Button>
-            <Button type="submit" disabled={busy}>
-              <FloppyDiskIcon />
-              {busy ? tr("common.saving") : tr("workers.save")}
-            </Button>
-          </div>
-        </form>
-      </DialogContent>
-    </Dialog>
+        </Tabs.Content>
+      </Tabs.Root>
+    </EditorDialog>
   );
 }

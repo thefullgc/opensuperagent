@@ -46,7 +46,7 @@ export const ROUTER_CHAT_TOOLS: ChatTool[] = [
     function: {
       name: "start_task",
       description:
-        "Create a Task with a worker definition snapshot and assign triggerIds as first inputs. Choose a worker for the request. The worker decides whether and when to delegate.",
+        "Create a Task with an agent definition snapshot and assign triggerIds as first inputs. Choose an agent for the request. The agent decides whether and when to delegate.",
       parameters: {
         type: "object",
         properties: {
@@ -57,7 +57,7 @@ export const ROUTER_CHAT_TOOLS: ChatTool[] = [
           },
           definition: {
             type: "string",
-            description: "Worker definition id, e.g. coding",
+            description: "Agent definition id, e.g. coding",
           },
           objective: { type: "string" },
           repoId: {

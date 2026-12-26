@@ -24,19 +24,19 @@ async function main() {
     config.instance.data_root,
     loadLlmConfig(),
   );
-  assert.ok(settings.ready, "Configure Router and Worker LLM routes first");
+  assert.ok(settings.ready, "Configure Router and Agent LLM routes first");
   const router = settings.resolve("router");
-  const worker = settings.resolve("worker", "worker-strong");
+  const agent = settings.resolve("agent", "agent-strong");
   const dir = mkdtempSync(join(tmpdir(), "osa-catalog-"));
   config.instance.data_root = dir;
   config.instance.max_active_tasks = 2;
   config.router.instructions =
-    "Three independent catalog validation requests arrive together. Create one separate Task for each input using its explicitly named Worker. Preserve every concrete acceptance check. Do not answer instead of dispatching. Do not merge inputs.";
+    "Three independent catalog validation requests arrive together. Create one separate Task for each input using its explicitly named Agent. Preserve every concrete acceptance check. Do not answer instead of dispatching. Do not merge inputs.";
   const app = new App(config, { legacyLlm: null });
   importSeed(app.store, resolve("seed"));
   for (const [id, llm, model] of [
     ["router", router, router.routerModel],
-    ["worker", worker, worker.workerModel],
+    ["agent", agent, agent.agentModel],
   ] as const) {
     app.settings.saveProvider({
       id,
@@ -50,7 +50,7 @@ async function main() {
   }
   app.settings.saveRouting({
     router: { providerId: "router", model: router.routerModel },
-    worker: { providerId: "worker", model: worker.workerModel },
+    agent: { providerId: "agent", model: agent.agentModel },
     profiles: {},
   });
   const skillCalls: {
@@ -60,7 +60,7 @@ async function main() {
     path?: string;
   }[] = [];
   const fixture = "export const add = (a, b) => a - b;\n";
-  let peakActiveWorkers = 0;
+  let peakActiveAgents = 0;
   app.events.on((event) => {
     const payload = event.payload as any;
     if (event.kind === "tool_result" && payload?.details?.command?.name === "_skill")
@@ -81,17 +81,17 @@ async function main() {
     {
       id: "docs",
       skill: "technical-writing",
-      text: "请使用 docs Worker。先用 cli 的 _skill load --name technical-writing 读取 SKILL.md，再写 getting-started.md，说明 GET /health 返回 HTTP 200 和 JSON {ok:true}，包含一个 curl 示例和验证预期。用 cli 的 _read 复核文件后，再调用 _submit_result --outcome completed，notice 包含 CATALOG_DOCS_OK。不运行 shell。",
+      text: "请使用 docs 智能体。先用 cli 的 _skill load --name technical-writing 读取 SKILL.md，再写 getting-started.md，说明 GET /health 返回 HTTP 200 和 JSON {ok:true}，包含一个 curl 示例和验证预期。用 cli 的 _read 复核文件后，再调用 _submit_result --outcome completed，notice 包含 CATALOG_DOCS_OK。不运行 shell。",
     },
     {
       id: "data",
       skill: "data-quality",
-      text: "请使用 data Worker。使用 cli 的 _skill load --name data-quality 读取 SKILL.md，再用 _skill read --name data-quality --file scripts/profile_csv.py 读取脚本。创建 sample.csv，内容为 id,score\\na,10\\nb,\\na,10\\n（这里的\\n表示真正换行）。将技能中的原始脚本写为 profile_csv.py 并执行 python3 profile_csv.py sample.csv > quality.json。读取 JSON，确认 rows=3、duplicate_rows=1、blank_by_column.score=1；保持 sample.csv 原样。_submit_result --outcome completed，notice 包含 CATALOG_DATA_OK。",
+      text: "请使用 data 智能体。使用 cli 的 _skill load --name data-quality 读取 SKILL.md，再用 _skill read --name data-quality --file scripts/profile_csv.py 读取脚本。创建 sample.csv，内容为 id,score\\na,10\\nb,\\na,10\\n（这里的\\n表示真正换行）。将技能中的原始脚本写为 profile_csv.py 并执行 python3 profile_csv.py sample.csv > quality.json。读取 JSON，确认 rows=3、duplicate_rows=1、blank_by_column.score=1；保持 sample.csv 原样。_submit_result --outcome completed，notice 包含 CATALOG_DATA_OK。",
     },
     {
       id: "qa",
       skill: "regression-testing",
-      text: "请使用 qa Worker。已有 calc.mjs 故意把 add 写成减法。先用 cli 的 _skill load --name regression-testing 读取 SKILL.md，再读取 calc.mjs，编写 calc.test.mjs，使用 node:test 和 assert 断言 add(2,3)===5。必须使用 Pizza 原生 cli 工具实际运行 node --test calc.test.mjs，确认失败并写 regression.md 记录实际预期和实际值。不要修复或修改 calc.mjs。验证目标是成功复现已知 bug，因此用 _submit_result --outcome completed，notice 包含 CATALOG_QA_OK。",
+      text: "请使用 qa 智能体。已有 calc.mjs 故意把 add 写成减法。先用 cli 的 _skill load --name regression-testing 读取 SKILL.md，再读取 calc.mjs，编写 calc.test.mjs，使用 node:test 和 assert 断言 add(2,3)===5。必须使用 Pizza 原生 cli 工具实际运行 node --test calc.test.mjs，确认失败并写 regression.md 记录实际预期和实际值。不要修复或修改 calc.mjs。验证目标是成功复现已知 bug，因此用 _submit_result --outcome completed，notice 包含 CATALOG_QA_OK。",
     },
   ];
   const started = Date.now();
@@ -111,7 +111,7 @@ async function main() {
         .filter(
           (run) => app.store.sessions.get(run.sessionId)?.owner !== "router",
         ).length;
-      peakActiveWorkers = Math.max(peakActiveWorkers, active);
+      peakActiveAgents = Math.max(peakActiveAgents, active);
       if (
         tasks.length === 3 &&
         tasks.every((task) => app.store.tasks.isTerminal(task.status)) &&
@@ -209,8 +209,8 @@ async function main() {
             db.close();
           }
         })(),
-        worker: input.id,
-        actualWorker: task?.definition.id,
+        agent: input.id,
+        actualAgent: task?.definition.id,
         status: task?.status,
         skillRead: skillCalls.some(
           (call) =>
@@ -230,24 +230,24 @@ async function main() {
       llm: "real configured provider; isolated temporary instance",
       engine: app.engineMode,
       routerModel: router.routerModel,
-      workerModel: worker.workerModel,
+      agentModel: agent.agentModel,
       concurrentInputs: 3,
       capacity: 2,
-      peakActiveWorkers,
+      peakActiveAgents,
       durationMs: Date.now() - started,
       results,
       passed:
         app.engineMode === "pizza" &&
         results.every(
           (result) =>
-            result.actualWorker === result.worker &&
+            result.actualAgent === result.agent &&
             result.status === "completed" &&
             result.skillRead &&
             result.durableReceipt &&
             result.artifactsVerified &&
             result.noticeVerified,
         ) &&
-        peakActiveWorkers === 2,
+        peakActiveAgents === 2,
     };
     mkdirSync(resolve("artifacts/verification"), { recursive: true });
     writeFileSync(

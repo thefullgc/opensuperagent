@@ -16,7 +16,7 @@ import {
   jsonBody,
 } from "./helpers/harness.js";
 
-it(`Pizza: hot-swaps the next Worker model while a slow existing Worker keeps its model; Router and new messages remain responsive`, async () => {
+it(`Pizza: hot-swaps the next Agent model while a slow existing Agent keeps its model; Router and new messages remain responsive`, async () => {
   const gate = deferred();
   const requests: any[] = [];
   let held = false;
@@ -49,7 +49,7 @@ it(`Pizza: hot-swaps the next Worker model while a slow existing Worker keeps it
         })),
       };
     } else if (body.model !== "router-model") {
-      if (body.model === "worker-a" && isInitial) {
+      if (body.model === "agent-a" && isInitial) {
         held = true;
         await gate.promise;
       }
@@ -58,7 +58,7 @@ it(`Pizza: hot-swaps the next Worker model while a slow existing Worker keeps it
         content: null,
         tool_calls: [
           {
-            id: `worker-${requests.length}`,
+            id: `agent-${requests.length}`,
             type: "function",
             function: {
               name: "cli",
@@ -110,11 +110,11 @@ it(`Pizza: hot-swaps the next Worker model while a slow existing Worker keeps it
     name: "Probe provider",
     baseUrl: remote.url,
     apiKey: "probe-key",
-    models: ["router-model", "worker-a", "worker-b"],
+    models: ["router-model", "agent-a", "agent-b"],
   });
   app.settings.saveRouting({
     router: { providerId: "probe", model: "router-model" },
-    worker: { providerId: "probe", model: "worker-a" },
+    agent: { providerId: "probe", model: "agent-a" },
     profiles: {},
   });
   await app.start();
@@ -137,7 +137,7 @@ it(`Pizza: hot-swaps the next Worker model while a slow existing Worker keeps it
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         router: { providerId: "probe", model: "router-model" },
-        worker: { providerId: "probe", model: "worker-b" },
+        agent: { providerId: "probe", model: "agent-b" },
         profiles: {},
       }),
     });
@@ -153,13 +153,13 @@ it(`Pizza: hot-swaps the next Worker model while a slow existing Worker keeps it
     }
     assert.ok(
       app.store.tasks.list().some((t) => t.status === "completed"),
-      "second Worker should finish while first Worker is still gated",
+      "second Agent should finish while first Agent is still gated",
     );
-    assert.ok(requests.some((r) => r.model === "worker-b"));
+    assert.ok(requests.some((r) => r.model === "agent-b"));
     assert.ok(
       requests.some(
         (r) =>
-          r.model === "worker-a" &&
+          r.model === "agent-a" &&
           r.messages.some((m: any) =>
             String(m.content).includes("END_OF_FULL_INPUT"),
           ),
@@ -173,7 +173,7 @@ it(`Pizza: hot-swaps the next Worker model while a slow existing Worker keeps it
           .length === 2 && app.store.runs.listIncomplete().length === 0,
     );
     assert.ok(
-      requests.filter((r) => r.model === "worker-a").length >= 2,
+      requests.filter((r) => r.model === "agent-a").length >= 2,
       "existing Run keeps the same model through tool iterations",
     );
   } finally {

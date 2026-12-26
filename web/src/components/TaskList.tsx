@@ -23,7 +23,7 @@ export function TaskList({
         <br />
         <Button variant="outline" className="empty-action" onClick={onCreate}>
           <PlusIcon />
-          {tr("common.firstGoal")}{" "}
+          {tr("nav.console")}{" "}
         </Button>
       </EmptyState>
     );
@@ -31,7 +31,7 @@ export function TaskList({
     <div className={`task-list ${compact ? "task-list-compact" : ""}`}>
       <div className="task-list-head">
         <span>{tr("tasks.colGoal")}</span>
-        <span>Worker</span>
+        <span>{tr("ops.agent")}</span>
         <span>{tr("tasks.colStatus")}</span>
         <span>{tr("tasks.colUpdated")}</span>
         <span />
@@ -58,7 +58,7 @@ export function TaskList({
               </small>
             </div>
           </div>
-          <span className="worker-label">
+          <span className="agent-label">
             <RobotIcon size={14} />
             {task.definition.id}
           </span>

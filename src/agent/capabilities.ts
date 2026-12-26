@@ -1,4 +1,4 @@
-import type { WorkerDefinitionSpec } from "../types.js";
+import type { AgentDefinitionSpec } from "../types.js";
 import type { Store } from "../storage/index.js";
 
 export type AppLabels = ReadonlyMap<string, string>;
@@ -6,7 +6,7 @@ export type AppLabels = ReadonlyMap<string, string>;
 /** Only the intersection is usable. Adding access never expands an existing task. */
 export function currentAppGrants(
   store: Store,
-  snapshot: WorkerDefinitionSpec,
+  snapshot: AgentDefinitionSpec,
 ): string[] {
   const current = store.catalog
     .listActiveDefinitions()
@@ -16,19 +16,19 @@ export function currentAppGrants(
   );
 }
 
-export function describeWorker(
-  worker: WorkerDefinitionSpec,
+export function describeAgent(
+  agent: AgentDefinitionSpec,
   apps?: AppLabels,
 ): string {
   const services =
-    worker.mcpServers?.flatMap((id) => (apps ? (apps.get(id) ?? []) : id)) ??
+    agent.mcpServers?.flatMap((id) => (apps ? (apps.get(id) ?? []) : id)) ??
     [];
   return [
-    "- " + worker.id + ": " + worker.description,
-    worker.canSpawnSubtasks && "[can delegate]",
-    worker.skills.length &&
-      worker.tools.includes("_skill") &&
-      "[skills: " + worker.skills.join(", ") + "]",
+    "- " + agent.id + ": " + agent.description,
+    agent.canSpawnSubtasks && "[can delegate]",
+    agent.skills.length &&
+      agent.tools.includes("_skill") &&
+      "[skills: " + agent.skills.join(", ") + "]",
     services.length && "[MCP: " + services.join("; ") + "]",
   ]
     .filter(Boolean)

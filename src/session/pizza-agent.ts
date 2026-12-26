@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import type { Store } from "../storage/index.js";
 import type { DataPaths } from "../paths.js";
 import type { RouterTools } from "../router/tools.js";
-import type { WorkerControls } from "../worker/controls.js";
+import type { AgentControls } from "../agent/controls.js";
 import type { EventBus } from "../events/bus.js";
 import type { LlmConfig } from "../llm/types.js";
 import type { ModelSelection } from "../types.js";
@@ -16,12 +16,12 @@ import {
   WATCHDOG_CHAT_TOOLS,
   executeRouterTool,
 } from "../llm/tools-router.js";
-import { submitResultCommand } from "../worker/commands.js";
-import { mcpCommand } from "../worker/mcp-command.js";
-import { subtaskCommand } from "../worker/subtask-command.js";
-import { validateWorkerTools } from "../worker/definition.js";
+import { submitResultCommand } from "../agent/commands.js";
+import { mcpCommand } from "../agent/mcp-command.js";
+import { subtaskCommand } from "../agent/subtask-command.js";
+import { validateAgentTools } from "../agent/definition.js";
 import { validateToolArguments } from "../llm/tool-validation.js";
-import { skillGuide, workerCliGuard } from "./native-worker-tools.js";
+import { skillGuide, agentCliGuard } from "./native-agent-tools.js";
 import type { ShellExecutor } from "../execution/backend/types.js";
 import type { McpManager } from "../mcp/manager.js";
 import type { RuntimeHooks } from "../runtime/hooks.js";
@@ -56,7 +56,7 @@ type EventStoreLike = {
 };
 
 const ROUTER_MAX_CALLS = 16;
-const WORKER_MAX_CALLS = 40;
+const AGENT_MAX_CALLS = 40;
 
 function pizzaSessionSettings(pizza: Pizza) {
   const settings = pizza.SettingsManager.inMemory();
@@ -141,11 +141,11 @@ export function createPizzaFacadeFactory(deps: {
   store: Store;
   paths: DataPaths;
   routerTools: RouterTools;
-  workerControls: WorkerControls;
+  agentControls: AgentControls;
   events: EventBus;
-  resolveModel: (owner: "router" | "worker", profile?: string) => LlmConfig;
+  resolveModel: (owner: "router" | "agent", profile?: string) => LlmConfig;
   resolveSelection: (selection: ModelSelection) => LlmConfig;
-  /** Current pin for this session. Workers return the task snapshot, not the live pin. */
+  /** Current pin for this session. Agents return the task snapshot, not the live pin. */
   resolveRun: (session: { owner: string }) => {
     systemPrompt: string;
     selection: ModelSelection | null;
@@ -153,14 +153,14 @@ export function createPizzaFacadeFactory(deps: {
   };
   routerSystemPrompt?: () => string;
   redact?: (message: string) => string;
-  /** Worker budget knobs; defaults keep the historical 40-call ceiling. */
-  workerBudget?: {
+  /** Agent budget knobs; defaults keep the historical 40-call ceiling. */
+  agentBudget?: {
     maxLlmCalls?: number;
     toolResultMaxChars?: number;
     max_llm_calls?: number;
     tool_result_max_chars?: number;
   };
-  /** Optional MCP manager for Workers with `mcpServers`. */
+  /** Optional MCP manager for Agents with `mcpServers`. */
   mcp?: McpManager;
   /** Optional governance / audit hooks for MCP & subtask commands. */
   hooks?: RuntimeHooks;
@@ -177,17 +177,17 @@ export function createPizzaFacadeFactory(deps: {
     const isAgent = isRouter || isWatchdog;
     const task = isAgent ? null : deps.store.tasks.get(owner);
     if (!isAgent && !task) {
-      throw new Error(`Worker session ${owner} has no task`);
+      throw new Error(`Agent session ${owner} has no task`);
     }
     const workDir = cwd ?? task?.workspacePath ?? deps.paths.root;
     const definition = task?.definition;
-    if (definition) validateWorkerTools(definition);
+    if (definition) validateAgentTools(definition);
     const allowShell = definition?.cli?.allowShell ?? false;
     const skills = task
       ? pizza.loadSkillsFromDir({ dir: deps.paths.taskSkills(owner), source: "task" })
       : { skills: [], diagnostics: [] };
     const guide = definition?.tools.includes("_skill") ? skillGuide(skills.skills) : "";
-    const checkCli = task ? workerCliGuard(workDir, skills.skills, allowShell) : undefined;
+    const checkCli = task ? agentCliGuard(workDir, skills.skills, allowShell) : undefined;
 
     const agentDir = join(dirname(session.eventsPath), "agent");
     mkdirSync(agentDir, { recursive: true });
@@ -199,14 +199,14 @@ export function createPizzaFacadeFactory(deps: {
       const cfg = spec.selection
         ? deps.resolveSelection(spec.selection)
         : deps.resolveModel(
-            isRouter || isWatchdog ? "router" : "worker",
+            isRouter || isWatchdog ? "router" : "agent",
             modelName,
           );
       const modelId = spec.selection
         ? spec.selection.model
         : isRouter || isWatchdog
           ? cfg.routerModel
-          : cfg.workerModel;
+          : cfg.agentModel;
       const runtimeApiKey = cfg.apiKey || "unused";
       const thinkingLevel = cfg.thinkingLevel ?? "off";
       registry.registerProvider(cfg.provider, {
@@ -254,10 +254,10 @@ export function createPizzaFacadeFactory(deps: {
     let llmCalls = 0;
     const maxCalls = isAgent
       ? ROUTER_MAX_CALLS
-      : (deps.workerBudget?.maxLlmCalls ?? deps.workerBudget?.max_llm_calls ?? WORKER_MAX_CALLS);
+      : (deps.agentBudget?.maxLlmCalls ?? deps.agentBudget?.max_llm_calls ?? AGENT_MAX_CALLS);
     const toolResultMaxChars =
-      deps.workerBudget?.toolResultMaxChars ??
-      deps.workerBudget?.tool_result_max_chars ??
+      deps.agentBudget?.toolResultMaxChars ??
+      deps.agentBudget?.tool_result_max_chars ??
       8000;
     // Soft-landing margin: a steering warning goes out this many calls before
     // the ceiling so the model can wrap up and submit a partial result.
@@ -290,7 +290,7 @@ export function createPizzaFacadeFactory(deps: {
       ...definition.tools,
       ...(allowShell ? ["shell" as const] : []),
       pizza.defineCliCommand(submitResultCommand({
-        controls: deps.workerControls,
+        controls: deps.agentControls,
         taskId: owner,
         sessionId: session.id,
         runId: () => activeRunId,
@@ -439,7 +439,7 @@ export function createPizzaFacadeFactory(deps: {
       const cli = facade.getToolDefinition("cli");
       if (!cli?.resolve) {
         await facade.disposeAsync();
-        throw new Error("Pizza Worker CLI is unavailable");
+        throw new Error("Pizza Agent CLI is unavailable");
       }
       const resolve = cli.resolve;
       guardTool(cli, (id, input) => {
@@ -478,7 +478,7 @@ export function createPizzaFacadeFactory(deps: {
             deps.events.emit({
               scope: owner,
               kind: "prompt",
-              summary: `LLM budget nearly exhausted (${llmCalls}/${maxCalls}); steering the worker to wrap up`,
+              summary: `LLM budget nearly exhausted (${llmCalls}/${maxCalls}); steering the agent to wrap up`,
               payload: { runId: activeRunId, recovery: "budget-warning" },
             });
             queueMicrotask(() =>
@@ -492,7 +492,7 @@ export function createPizzaFacadeFactory(deps: {
             deps.events.emit({
               scope: owner,
               kind: "error",
-              summary: `LLM budget exhausted (${llmCalls}/${maxCalls}); further tool calls are rejected until the worker submits a result`,
+              summary: `LLM budget exhausted (${llmCalls}/${maxCalls}); further tool calls are rejected until the agent submits a result`,
               payload: { runId: activeRunId, recovery: "budget-exhausted" },
             });
           }

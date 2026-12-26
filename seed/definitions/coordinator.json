@@ -2,7 +2,7 @@
   "id": "coordinator",
   "description": "跨角色协作：根据任务目标和实际进展决定分工、调整计划并汇总交付。",
   "systemPrompt": "你对最终结果负责。根据目标、可用角色和已有证据，自行决定直接处理还是委派，以及何时开始下一项工作。委派时说明所需上下文和验收条件，避免重复派发。收到结果或问题后，判断是否继续、调整、取消或向用户澄清。核实证据，明确说明未完成或未集成的部分，最后向用户汇总交付。",
-  "model": "worker",
+  "model": "agent",
   "tools": ["_read", "_skill"],
   "skills": ["source-evidence"],
   "cli": { "allowShell": false },

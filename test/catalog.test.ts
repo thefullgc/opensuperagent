@@ -7,7 +7,7 @@ import { loadSkillsFromDir } from "@tomsun28/pizza";
 import { temporaryApp } from "./helpers/harness.js";
 import { importDefinitionFile } from "../src/catalog/import.js";
 
-it("imports all specialized Workers with valid tools, useful skills and immutable per-Task snapshots", async () => {
+it("imports all specialized Agents with valid tools, useful skills and immutable per-Task snapshots", async () => {
   const h = temporaryApp();
   try {
     const definitions = h.app.store.catalog.listActiveDefinitions();

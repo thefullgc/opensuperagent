@@ -1,6 +1,6 @@
 import { parseArgs } from "node:util";
 import type { CliCommandDefinition } from "@tomsun28/pizza/sdk";
-import type { WorkerControls } from "./controls.js";
+import type { AgentControls } from "./controls.js";
 import type { SubmitOutcome } from "../types.js";
 import { validateToolArguments } from "../llm/tool-validation.js";
 
@@ -53,10 +53,10 @@ function parseResult(args: string[], heredoc?: string): Record<string, unknown> 
 export function submitResultCommand(input: {
   controls: {
     submitResult: (
-      args: Parameters<WorkerControls["submitResult"]>[0],
+      args: Parameters<AgentControls["submitResult"]>[0],
     ) =>
-      | ReturnType<WorkerControls["submitResult"]>
-      | Promise<ReturnType<WorkerControls["submitResult"]>>;
+      | ReturnType<AgentControls["submitResult"]>
+      | Promise<ReturnType<AgentControls["submitResult"]>>;
   };
   taskId: string;
   sessionId: string;

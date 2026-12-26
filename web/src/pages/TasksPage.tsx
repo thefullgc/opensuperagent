@@ -1,62 +1,69 @@
+import { Select } from "@/components/ui/select";
 import { t as tr, useLocale } from "../i18n";
-import { useState } from "react";
 import type { Overview, Task } from "../api";
 import {
   PlusIcon,
   MagnifyingGlassIcon,
   FunnelIcon,
+  XIcon,
   ArrowUpRightIcon,
 } from "@phosphor-icons/react";
 import { Button } from "../components/ui/button";
 import { TaskList } from "../components/TaskList";
 import { EmptyState, PageHeading } from "../components/shared";
 import { sourceName } from "../lib/presentation";
+type Filters = {
+  filter: string;
+  agent: string;
+  source: string;
+  search: string;
+};
 export function TasksPage({
+  filters,
+  onFilter,
   data,
   onTask,
   onCreate,
 }: {
+  filters: Filters;
+  onFilter: (filters: Filters) => void;
   data: Overview;
   onTask: (id: string) => void;
   onCreate: () => void;
 }) {
   useLocale();
-  const [filter, setFilter] = useState("all");
-  const [search, setSearch] = useState("");
-  const [source, setSource] = useState("");
-  const [worker, setWorker] = useState("");
+  const { filter, search, source, agent } = filters;
   const tabs = [
     { id: "all", label: tr("common.allTasks") },
     { id: "open", label: tr("common.inProgress") },
-    { id: "completed", label: tr("status.completed") },
-    { id: "failed", label: tr("tasks.tabFailed") },
+    ...["pending", "active", "waiting", "completed", "failed", "cancelled"].map(
+      (id) => ({ id, label: tr("status." + id) }),
+    ),
   ];
   const tabFilter = (task: Task, id: string) =>
     id === "all" ||
     (id === "open"
       ? ["pending", "active", "waiting"].includes(task.status)
-      : id === "failed"
-        ? ["failed", "cancelled"].includes(task.status)
-        : task.status === id);
-  const tasks = data.tasks.filter(
+      : task.status === id);
+  const matches = data.tasks.filter(
     (t) =>
-      tabFilter(t, filter) &&
       (!source || t.source === source) &&
-      (!worker || t.definition.id === worker) &&
+      (!agent || t.definition.id === agent) &&
       `${t.id} ${t.objective}`.toLowerCase().includes(search.toLowerCase()),
   );
+  const clear = () =>
+    onFilter({ filter: "all", source: "", agent: "", search: "" });
+  const tasks = matches.filter((t) => tabFilter(t, filter));
   return (
     <>
       <PageHeading
         eyebrow="TASK RUNS"
         title={tr("tasks.title")}
-        description={tr(
-          "tasks.description",
-        )}
+        description={tr("tasks.description")}
         action={
           <Button onClick={onCreate}>
             <PlusIcon />
-            {tr("common.newGoal")}{" "}
+            {tr("nav.console")}{" "}
           </Button>
         }
       />
@@ -66,11 +73,11 @@ export function TasksPage({
             <button
               key={t.id}
               className={filter === t.id ? "active" : ""}
-              onClick={() => setFilter(t.id)}
+              onClick={() => onFilter({ ...filters, filter: t.id })}
             >
               {t.label}
               <span>
-                {data.tasks.filter((task) => tabFilter(task, t.id)).length}
+                {matches.filter((task) => tabFilter(task, t.id)).length}
               </span>
             </button>
           ))}
@@ -82,37 +89,49 @@ export function TasksPage({
               placeholder={tr("tasks.searchPlaceholder")}
               aria-label={tr("shared.searchTasksAria")}
               value={search}
-              onChange={(e) => setSearch(e.target.value)}
+              onChange={(e) => onFilter({ ...filters, search: e.target.value })}
             />
           </div>
           <div className="toolbar-filters">
-            <FunnelIcon size={15} />
-            <select
+            {source || agent || search ? (
+              <Button
+                type="button"
+                size="icon-sm"
+                variant="ghost"
+                aria-label={tr("ops.clear")}
+                title={tr("ops.clear")}
+                onClick={clear}
+              >
+                <XIcon />
+              </Button>
+            ) : (
+              <FunnelIcon size={15} />
+            )}
+            <Select
               aria-label={tr("tasks.filterSource")}
               value={source}
-              onChange={(e) => setSource(e.target.value)}
-            >
-              <option value="">{tr("common.allSources")}</option>
-              {data.sources.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {sourceName(s.id) ?? s.id}
-                </option>
-              ))}
-            </select>
-            <select
-              aria-label={tr("tasks.filterWorker")}
-              value={worker}
-              onChange={(e) => setWorker(e.target.value)}
-            >
-              <option value="">{tr("tasks.filterAllWorkers")}</option>
-              {[...new Set(data.tasks.map((t) => t.definition.id))].map(
-                (id) => (
-                  <option value={id} key={id}>
-                    {id}
-                  </option>
-                ),
-              )}
-            </select>
+              onValueChange={(next) => onFilter({ ...filters, source: next })}
+              options={[
+                { value: "", label: tr("common.allSources") },
+                ...data.sources.map((s) => ({
+                  value: s.id,
+                  label: sourceName(s.id) ?? s.id,
+                })),
+              ]}
+            />
+            <Select
+              aria-label={tr("tasks.filterAgent")}
+              value={agent}
+              onValueChange={(next) => onFilter({ ...filters, agent: next })}
+              options={[
+                { value: "", label: tr("tasks.filterAllAgents") },
+                ...new Set([
+                  ...data.definitions.map((d) => d.id),
+                  ...data.tasks.map((t) => t.definition.id),
+                  ...(agent ? [agent] : []),
+                ]),
+              ]}
+            />
           </div>
         </div>
         {tasks.length ? (
@@ -122,21 +141,21 @@ export function TasksPage({
             title={data.tasks.length ? tr("tasks.noMatch") : tr("tasks.empty")}
           >
             {data.tasks.length ? (
-              tr("tasks.tryOther")
+              <Button variant="outline" onClick={clear}>
+                {tr("ops.clear")}
+              </Button>
             ) : (
               <Button variant="outline" onClick={onCreate}>
-                {tr("common.firstGoal")}{" "}
+                {tr("nav.console")}{" "}
               </Button>
             )}
           </EmptyState>
         )}
         <div className="list-footer">
-          {tr("tasks.showing")}{" "}
-          {tasks.length} / {data.tasks.length}
-          {" "}{tr("common.count.tasks")}{" "}
+          {tr("tasks.showing")} {tasks.length} / {data.tasks.length}{" "}
+          {tr("common.count.tasks")}{" "}
           <span>
-            {tr("tasks.footerHint")}{" "}
-            <ArrowUpRightIcon size={13} />
+            {tr("tasks.footerHint")} <ArrowUpRightIcon size={13} />
           </span>
         </div>
       </section>

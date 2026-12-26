@@ -97,8 +97,8 @@ function validateSpawnObject(
 }
 
 /**
- * Native Pizza CLI command `_subtask` allowing a coordinating Worker to spawn
- * specialized child Workers, inspect results, or cancel
+ * Native Pizza CLI command `_subtask` allowing a coordinating Agent to spawn
+ * specialized child Agents, inspect results, or cancel
  * subtasks. Child results route back to this parent automatically on completion.
  */
 export function subtaskCommand(input: {
@@ -116,7 +116,7 @@ export function subtaskCommand(input: {
     description:
       "Delegate work now, inspect results, answer questions or stop a subtask.",
     help: [
-      "_subtask spawn --definition WORKER_ID --objective TEXT [--repo REPO_ID] [--branch BRANCH]",
+      "_subtask spawn --definition AGENT_ID --objective TEXT [--repo REPO_ID] [--branch BRANCH]",
       "_subtask spawn --json '{\"definition\":\"review\",\"objective\":\"...\"}'",
       "_subtask list",
       "_subtask read --id TASK_ID",

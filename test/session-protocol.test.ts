@@ -89,7 +89,7 @@ function preflightSpawn(onSession: () => ChildProcess): SpawnLike {
   };
 }
 
-it("keeps router and watchdog in-process and puts workers in the session child", () => {
+it("keeps router and watchdog in-process and puts agents in the session child", () => {
   assert.equal(sessionStaysInProcess("router", "session"), true);
   assert.equal(sessionStaysInProcess("watchdog", "session"), true);
   assert.equal(sessionStaysInProcess("task_1", "session"), false);
@@ -373,7 +373,7 @@ it("turns a hello timeout into SandboxStartError and does not open an in-process
     store: { tasks: { get: () => task } },
     paths: new DataPaths(root),
     routerTools: {},
-    workerControls: { submitResult() { throw new Error("submit"); } },
+    agentControls: { submitResult() { throw new Error("submit"); } },
     events: { emit() { return {}; } },
     resolveModel() {
       inProcess += 1;

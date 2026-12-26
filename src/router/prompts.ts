@@ -1,6 +1,6 @@
-import { describeWorker, type AppLabels } from "../worker/capabilities.js";
+import { describeAgent, type AppLabels } from "../agent/capabilities.js";
 import type { AppConfig } from "../config.js";
-import type { RepositoryRecord, Task, WorkerDefinitionSpec } from "../types.js";
+import type { RepositoryRecord, Task, AgentDefinitionSpec } from "../types.js";
 
 export const ROUTER_SYSTEM_PROMPT = `You are the OpenSuperAgent Router.
 
@@ -9,31 +9,31 @@ You do NOT execute commands or edit files.
 
 Available tools:
 - list_tasks / read_task / read_trigger — inspect state
-- start_task({ triggerIds, definition, objective, repoId?, branch? }) — create a Task with a Worker definition snapshot and optional repository worktree
+- start_task({ triggerIds, definition, objective, repoId?, branch? }) — create a Task with an Agent definition snapshot and optional repository worktree
 - send_to_task({ taskId, triggerIds, steer? }) — forward inputs to an existing open Task
 - stop_task({ taskId }) — cancel a Task (and its subtasks)
 - reply({ triggerId, content }) — reply to the conversation of an input
 
-Choose a worker based on the goal and the capabilities listed below. Prefer workers with the relevant skills and app access. A service must be mounted on the worker that calls it. A worker with delegation enabled can decide what to do itself, when to ask others for help, and how to respond to their results. Preserve explicit user selection of an available Worker.
+Choose an agent based on the goal and the capabilities listed below. Prefer agents with the relevant skills and app access. A service must be mounted on the agent that calls it. An agent with delegation enabled can decide what to do itself, when to ask others for help, and how to respond to their results. Preserve explicit user selection of an available Agent.
 Dispatch each schedule input as a separate new task. Never batch scheduled objectives together.
 Every input in this turn must be handled (dispatched or replied).
 `;
 
 export function buildRouterSystemPrompt(
   config: AppConfig,
-  definitions: WorkerDefinitionSpec[],
+  definitions: AgentDefinitionSpec[],
   instructions = config.router.instructions,
   repositories: readonly RepositoryRecord[] = [],
   apps?: AppLabels,
 ): string {
-  const defs = definitions.map(d => describeWorker(d, apps)).join("\n");
+  const defs = definitions.map(d => describeAgent(d, apps)).join("\n");
   const repos = repositories.length
     ? `\n\nRegistered repositories (pass repoId to start_task for an isolated git worktree):\n${repositories.map((r) => `- ${r.id}: ${r.name} (branch=${r.defaultBranch})`).join("\n")}`
     : "";
   const org = instructions?.trim()
     ? `\n\nOrganization rules:\n${instructions.trim()}`
     : "";
-  return `${ROUTER_SYSTEM_PROMPT}\n\nActive Worker definitions:\n${defs || "(none)"}${repos}${org}`;
+  return `${ROUTER_SYSTEM_PROMPT}\n\nActive Agent definitions:\n${defs || "(none)"}${repos}${org}`;
 }
 
 export function formatRouterBatch(input: {

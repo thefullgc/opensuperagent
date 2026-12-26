@@ -11,7 +11,7 @@ import type {
   Overview,
   Run,
   RouterTrace as Trace,
-  WorkerDefinition,
+  AgentDefinition,
 } from "../api";
 import { recordedRoutes, routingTotals } from "../lib/router-trace";
 import { sourceName, time, shortId } from "../lib/presentation";
@@ -33,7 +33,7 @@ export function RouterTrace({
   loading,
   following,
   onTask,
-  onWorker,
+  onAgent,
 }: {
   data: Overview;
   run: Run | null;
@@ -41,7 +41,7 @@ export function RouterTrace({
   loading: boolean;
   following: boolean;
   onTask: (id: string) => void;
-  onWorker: (id: string) => void;
+  onAgent: (id: string) => void;
 }) {
   useLocale();
   const [expanded, setExpanded] = useState(false);
@@ -60,17 +60,17 @@ export function RouterTrace({
     [data.router.runs],
   );
   const selected = new Map(
-    routes.targets.map((target) => [target.workerId, target]),
+    routes.targets.map((target) => [target.agentId, target]),
   );
-  const definitions = new Map<string, WorkerDefinition>(
+  const definitions = new Map<string, AgentDefinition>(
     data.definitions.map((definition) => [definition.id, definition]),
   );
   for (const target of routes.targets) {
     const task = data.tasks.find((task) => task.id === target.taskIds[0]);
-    if (task && !definitions.has(target.workerId))
-      definitions.set(target.workerId, task.definition);
+    if (task && !definitions.has(target.agentId))
+      definitions.set(target.agentId, task.definition);
   }
-  const workers = [...definitions.values()]
+  const agents = [...definitions.values()]
     .map((definition) => {
       const tasks = data.tasks.filter(
         (task) => task.definition.id === definition.id,
@@ -93,12 +93,12 @@ export function RouterTrace({
           Number(a.definition.id === "coding") ||
         a.definition.id.localeCompare(b.definition.id),
     );
-  const visibleWorkers = expanded
-    ? workers
-    : workers.slice(0, Math.max(4, routes.targets.length));
+  const visibleAgents = expanded
+    ? agents
+    : agents.slice(0, Math.max(4, routes.targets.length));
   const targetKeys = JSON.stringify([
     "reply",
-    ...visibleWorkers.map((worker) => `worker:${worker.definition.id}`),
+    ...visibleAgents.map((agent) => `agent:${agent.definition.id}`),
   ]);
 
   useLayoutEffect(() => {
@@ -145,9 +145,11 @@ export function RouterTrace({
 
   const inputs = trace?.inputs ?? run?.inputs ?? [];
   const source = inputs[0]?.source ?? "console";
-  const graphLabel = tr(`routerView.outcome.${routes.outcome}`);
+  const graphLabel = !run && data.router.queued
+    ? tr(data.agent === "unconfigured" ? "ops.needModel" : "ops.queued")
+    : tr(`routerView.outcome.${routes.outcome}`);
   const lit = (id: string) =>
-    id === "input" ? !!run : id === "reply" ? routes.reply : selected.has(id.slice("worker:".length));
+    id === "input" ? !!run : id === "reply" ? routes.reply : selected.has(id.slice("agent:".length));
   const register = (id: string) => (element: HTMLDivElement | null) => {
     if (element) targetNodes.current.set(id, element);
     else targetNodes.current.delete(id);
@@ -257,7 +259,7 @@ export function RouterTrace({
                       : loading
                         ? tr("routerView.loading")
                         : tr("routerView.modelNotRecorded")
-                    : data.router.model}
+                    : data.agent === "unconfigured" ? tr("ops.needModel") : data.router.model}
                 </code>
               </div>
               <button
@@ -279,24 +281,24 @@ export function RouterTrace({
               <span className="routing-column-label">
                 {tr("routerView.destinations")}
               </span>
-              {workers.length > 4 ? (
+              {agents.length > 4 ? (
                 <button
                   className="routing-expand"
                   onClick={() => setExpanded((value) => !value)}
                   aria-expanded={expanded}
                   aria-label={tr(
-                    expanded ? "routerView.collapseWorkers" : "routerView.showWorkers",
-                    { v0: workers.length },
+                    expanded ? "routerView.collapseAgents" : "routerView.showAgents",
+                    { v0: agents.length },
                   )}
                 >
-                  {tr("routerView.workerCount", { v0: workers.length })}
+                  {tr("routerView.agentCount", { v0: agents.length })}
                   <CaretRightIcon
                     size={12}
                     className={expanded ? "is-expanded" : ""}
                   />
                 </button>
               ) : (
-                <span>{tr("routerView.workerCount", { v0: workers.length })}</span>
+                <span>{tr("routerView.agentCount", { v0: agents.length })}</span>
               )}
             </div>
             <div className="routing-target-list">
@@ -315,48 +317,48 @@ export function RouterTrace({
                 <span className="routing-target-status">
                   {routes.reply
                     ? tr("routerView.recorded")
-                    : tr("routerView.available")}
+                    : tr(data.agent === "unconfigured" ? "ops.needModel" : "routerView.available")}
                 </span>
               </div>
-              {visibleWorkers.map((worker) => (
+              {visibleAgents.map((agent) => (
                 <div
-                  key={worker.definition.id}
-                  className={`routing-target ${worker.selected ? "is-selected" : ""}`}
-                  ref={register(`worker:${worker.definition.id}`)}
+                  key={agent.definition.id}
+                  className={`routing-target ${agent.selected ? "is-selected" : ""}`}
+                  ref={register(`agent:${agent.definition.id}`)}
                 >
                   <span className="routing-target-icon">
                     <RobotIcon size={18} />
-                    <span className={`routing-target-dot ${worker.selected ? "is-selected" : ""} ${worker.active ? "is-working" : ""}`} />
+                    <span className={`routing-target-dot ${agent.selected ? "is-selected" : ""} ${agent.active ? "is-working" : ""}`} />
                   </span>
                   <button
-                    className="routing-target-copy routing-worker-button"
-                    disabled={!worker.available}
-                    onClick={() => onWorker(worker.definition.id)}
-                    title={tr(worker.definition.description || "")}
+                    className="routing-target-copy routing-agent-button"
+                    disabled={!agent.available}
+                    onClick={() => onAgent(agent.definition.id)}
+                    title={tr(agent.definition.description || "")}
                   >
                     <strong>
-                      {worker.definition.id}
+                      {agent.definition.id}
                       <ArrowUpRightIcon size={12} />
                     </strong>
                     <small>
                       {tr(
-                        worker.definition.description ||
-                          "routerView.archivedWorker",
+                        agent.definition.description ||
+                          "routerView.archivedAgent",
                       )}
                     </small>
                   </button>
                   <span
-                    className={`routing-target-status ${worker.active ? "is-active" : ""}`}
+                    className={`routing-target-status ${agent.active ? "is-active" : ""}`}
                   >
-                    {worker.active
-                      ? tr("routerView.workerRunning", { v0: worker.active })
-                      : worker.pending
-                        ? tr("routerView.workerQueued", { v0: worker.pending })
+                    {agent.active
+                      ? tr("routerView.agentRunning", { v0: agent.active })
+                      : agent.pending
+                        ? tr("routerView.agentQueued", { v0: agent.pending })
                         : tr("routerView.idle")}
                   </span>
-                  {worker.selected && (
+                  {agent.selected && (
                     <div className="routing-target-tasks">
-                      {worker.selected.taskIds.map((id) => (
+                      {agent.selected.taskIds.map((id) => (
                         <button key={id} onClick={() => onTask(id)}>
                           <span>{tr("routerView.task")}</span>
                           <code>{shortId(id)}</code>

@@ -65,7 +65,7 @@ export function mcpSpec(allowedServerIds: readonly string[]) {
   return {
     name: "_mcp",
     description:
-      "Inspect and invoke tools on MCP servers mounted to this Worker.",
+      "Inspect and invoke tools on MCP servers mounted to this Agent.",
     help: [
       "_mcp list [--server ID]",
       "_mcp call --server ID --tool NAME [--json '<JSON object>']",
@@ -77,7 +77,7 @@ export function mcpSpec(allowedServerIds: readonly string[]) {
 }
 
 /**
- * Native Pizza CLI command `_mcp` giving a Worker scoped access to its mounted
+ * Native Pizza CLI command `_mcp` giving an Agent scoped access to its mounted
  * MCP servers. Calls are idempotent per (session_id, tool_call_id).
  */
 export function mcpCommand(input: {
@@ -105,9 +105,9 @@ export function mcpCommand(input: {
         allowed.includes(id),
       );
       if (params.server && !allowedServerIds.includes(params.server))
-        throw new Error("MCP server is not permitted for this Worker");
+        throw new Error("MCP server is not permitted for this Agent");
       if (params.action === "list") {
-        const servers = await input.mcp.listToolsForWorker(
+        const servers = await input.mcp.listToolsForAgent(
           allowedServerIds,
           params.server,
           signal,

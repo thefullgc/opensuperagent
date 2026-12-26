@@ -29,8 +29,15 @@ const ScheduleInput = z.object({
   repoId: z.string().trim().max(60).nullable().optional(),
 });
 
+// Accept assignments from an older console during a rolling upgrade.
+export function withAgentIds(input: Record<string, unknown>) {
+  return "workerIds" in input && !("agentIds" in input)
+    ? { ...input, agentIds: input.workerIds }
+    : input;
+}
+
 const McpServerInput = z.object({
-  workerIds: z.array(z.string().min(1)).optional(),
+  agentIds: z.array(z.string().min(1)).optional(),
   name: z.string().trim().min(1).max(100),
   transport: z.enum(["stdio", "http"]),
   enabled: z.boolean().default(true),
@@ -43,13 +50,13 @@ const McpServerInput = z.object({
   allowedTools: z.array(z.string().trim().min(1).max(200)).max(200).default([]),
 });
 
-// Editors list active workers only. Removing a service also revokes dormant
+// Editors list active agents only. Removing a service also revokes dormant
 // references so a future connection with the same ID cannot inherit them.
 export function assignCapability(
   app: App, field: "skills" | "mcpServers", id: string,
-  workerIds: string[], removing = false,
+  agentIds: string[], removing = false,
 ) {
-  const requested = new Set(workerIds);
+  const requested = new Set(agentIds);
   for (const { spec, active } of app.store.catalog.listDefinitions()) {
     if (!active && !removing) continue;
     const grant = requested.delete(spec.id);
@@ -62,7 +69,7 @@ export function assignCapability(
       ? [...spec.tools, "_skill"] : spec.tools;
     app.store.catalog.upsertDefinition({ ...spec, [field]: next, tools }, active);
   }
-  if (requested.size) throw new HttpError(400, "Unknown or inactive worker");
+  if (requested.size) throw new HttpError(400, "Unknown or inactive agent");
 }
 
 /**
@@ -222,7 +229,7 @@ export async function handleExtensionRoutes(ctx: {
       );
     }
     if (body.definition && !app.store.catalog.listActiveDefinitions().some((d) => d.id === body.definition)) {
-      throw new HttpError(400, `Unknown worker definition: ${body.definition}`);
+      throw new HttpError(400, `Unknown agent definition: ${body.definition}`);
     }
     if (body.repoId && !app.store.repositories.get(body.repoId)) {
       throw new HttpError(400, `Unknown repository: ${body.repoId}`);
@@ -300,9 +307,9 @@ export async function handleExtensionRoutes(ctx: {
     /^\/api\/mcp\/servers\/[a-zA-Z0-9_-]{1,60}$/.test(path)
   ) {
     const id = path.split("/")[4]!;
-    const { workerIds, ...body } = McpServerInput.parse(await readJson(req));
+    const { agentIds, ...body } = McpServerInput.parse(withAgentIds(await readJson(req)));
     app.store.transaction(() => {
-      if (workerIds) assignCapability(app, "mcpServers", id, workerIds);
+      if (agentIds) assignCapability(app, "mcpServers", id, agentIds);
       app.settings.saveMcpServer({ id, ...body });
     });
     app.mcp.reconcile();

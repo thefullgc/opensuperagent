@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import type { Trigger } from "../types.js";
 import type { App } from "../app.js";
 import { rows } from "../storage/db.js";
 
@@ -99,10 +100,13 @@ export class ConsoleView {
         count: sourceCounts.find((s) => s.source === id)?.count ?? 0,
         lastAt: sourceCounts.find((s) => s.source === id)?.lastAt ?? null,
       }));
+    const definitions = store.catalog.listDefinitions();
+    const schedules = store.schedules.list();
     const routerRuns = this.runs("router");
     return {
       tasks,
-      definitions: store.catalog.listActiveDefinitions(),
+      definitions: definitions.filter(d => d.active).map(d => d.spec),
+      inactiveDefinitions: definitions.filter(d => !d.active).map(d => d.spec),
       skills: store.catalog.listSkills(),
       sources,
       router: {
@@ -118,6 +122,12 @@ export class ConsoleView {
       events: this.app.events.list(undefined, 100),
       stats: {
         total: tasks.length,
+        deliveryIssues: Number(store.db.prepare(
+          "SELECT COUNT(*) AS n FROM deliveries WHERE status IN ('failed', 'unknown')",
+        ).get()?.n ?? 0),
+        pendingDeliveries: Number(store.db.prepare(
+          "SELECT COUNT(*) AS n FROM deliveries WHERE status IN ('pending', 'sending')",
+        ).get()?.n ?? 0),
         active: tasks.filter((t) => t.status === "active").length,
         open: tasks.filter((t) => !store.tasks.isTerminal(t.status)).length,
         completed: tasks.filter((t) => t.status === "completed").length,
@@ -130,7 +140,8 @@ export class ConsoleView {
           .reduce((n, s) => n + s.count, 0),
         ...this.tokenTotals(),
         repositories: store.repositories.list().length,
-        schedules: store.schedules.list().length,
+        schedules: schedules.length,
+        enabledSchedules: schedules.filter(s => s.enabled).length,
         mcpServers: this.app.settings.mcpServers.length,
       },
       agent: this.app.agentMode,
@@ -354,7 +365,7 @@ export class ConsoleView {
     if (!task) return null;
     return task.definition.modelSelection
       ? this.app.settings.resolveSelection(task.definition.modelSelection)
-      : this.app.settings.resolve("worker", task.definition.model);
+      : this.app.settings.resolve("agent", task.definition.model);
   }
 
   metrics() {
@@ -431,11 +442,13 @@ export class ConsoleView {
       text: string;
       createdAt: string;
       status: string;
+      routing?: string | null;
       tasks: { id: string; status: string; definition: string; objective: string }[];
     }[] = [];
 
     const triggers = rows<{
       id: string;
+      routing: string | null;
       preview: string;
       payload_ref: string;
       status: string;
@@ -443,7 +456,9 @@ export class ConsoleView {
     }>(
       store.db
         .prepare(
-          `SELECT id, preview, payload_ref, status, created_at FROM triggers
+          `SELECT id, preview, payload_ref, status, created_at,
+             (SELECT i.status FROM inbox i WHERE i.trigger_id = triggers.id AND i.target = 'router') AS routing
+           FROM triggers
            WHERE source = 'console' ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?`,
         )
         .all(limit, offset),
@@ -473,7 +488,7 @@ export class ConsoleView {
         id: task.id,
         status: task.status,
         objective: task.objective,
-        definition: (JSON.parse(task.definition) as { id?: string }).id ?? "worker",
+        definition: (JSON.parse(task.definition) as { id?: string }).id ?? "—",
       }));
       entries.push({
         id: t.id,
@@ -481,6 +496,7 @@ export class ConsoleView {
         text,
         createdAt: t.created_at,
         status: t.status,
+        routing: t.routing,
         tasks,
       });
     }
@@ -529,35 +545,67 @@ export class ConsoleView {
     };
   }
 
-  messages(source?: string, offset = 0) {
+  deliveryIssues(offset = 0) {
+    const { db } = this.app.store;
+    return rows<{
+      id: string; channel: string; target: string; status: string;
+      content: string; updatedAt: string; lastError: string | null;
+    }>(db.prepare(
+      `SELECT id, channel, target, status, content, updated_at AS updatedAt, last_error AS lastError
+       FROM deliveries WHERE status IN ('unknown','failed')
+       ORDER BY updated_at DESC, rowid DESC LIMIT 50 OFFSET ?`,
+    ).all(offset)).map(d => ({
+      ...d, lastError: d.lastError && this.app.settings.redact(d.lastError),
+    }));
+  }
+
+  messages(source?: string, offset = 0, search = "") {
     const { store } = this.app;
-    const ids = rows<{ id: string }>(
-      store.db
-        .prepare(
-          `SELECT id FROM triggers
-      WHERE source != 'system' ${source ? "AND source = ?" : ""}
-      ORDER BY created_at DESC, rowid DESC LIMIT 100 OFFSET ?`,
-        )
-        .all(...(source ? [source, offset] : [offset])),
+    const where = ["source != 'system'"];
+    const params: string[] = [];
+    if (source) {
+      where.push("source = ?");
+      params.push(source);
+    }
+    if (search.trim()) {
+      where.push(`(instr(lower(preview), ?) OR instr(lower(actor_id), ?) OR
+        instr(lower(thread_id), ?) OR instr(lower(external_id), ?) OR instr(lower(id), ?))`);
+      params.push(...Array<string>(5).fill(search.trim().toLowerCase()));
+    }
+    const scope = `FROM triggers WHERE ${where.join(" AND ")}`;
+    const page = rows<Trigger>(store.db.prepare(
+      `SELECT id, source, external_id AS externalId, thread_id AS threadId, actor_id AS actorId,
+        payload_ref AS payloadRef, preview, status, created_at AS createdAt
+       ${scope} ORDER BY created_at DESC, rowid DESC LIMIT 100 OFFSET ?`,
+    ).all(...params, offset));
+    const total = Number(store.db.prepare(`SELECT COUNT(*) AS n ${scope}`).get(...params)?.n ?? 0);
+    const routes = store.db.prepare(
+      `SELECT target, status, mode, run_id AS runId FROM inbox
+       WHERE trigger_id = ? ORDER BY created_at, rowid`,
     );
-    const total = Number(
-      store.db
-        .prepare(
-          `SELECT COUNT(*) AS n FROM triggers
-      WHERE source != 'system' ${source ? "AND source = ?" : ""}`,
-        )
-        .get(...(source ? [source] : []))?.n ?? 0,
+    // Threads can be reused. Match platform replies by idempotency key and
+    // submitted results by the actual execution run, never by timestamp.
+    const replies = store.db.prepare(
+      `SELECT id, status, created_at AS createdAt,
+              substr(idempotency_key, 1, instr(idempotency_key, ':') - 1) AS kind
+       FROM deliveries WHERE idempotency_key IN ('reply:' || :trigger, 'error:' || :trigger, 'receipt:' || :trigger)
+       UNION ALL
+       SELECT d.id, d.status, d.created_at, 'result'
+       FROM inbox i
+       JOIN sessions s ON s.owner = i.target
+       JOIN tool_actions a ON a.run_id = i.run_id AND a.session_id = s.id
+       JOIN deliveries d ON d.id = json_extract(a.result, '$.deliveryId')
+       WHERE i.trigger_id = :trigger AND i.mode = 'execute' AND a.tool = 'submit_result'
+         AND d.target = :target
+       ORDER BY createdAt`,
     );
     return {
       total,
-      messages: ids.map(({ id }) => ({
-        ...store.triggers.get(id)!,
-        routes: rows<{ target: string; status: string; runId: string | null }>(
-          store.db
-            .prepare(
-              "SELECT target, status, run_id AS runId FROM inbox WHERE trigger_id = ? ORDER BY created_at",
-            )
-            .all(id),
+      messages: page.map(t => ({
+        ...t,
+        routes: rows<{ target: string; status: string; mode: string; runId: string | null }>(routes.all(t.id)),
+        replies: rows<{ id: string; status: string; kind: string; createdAt: string }>(
+          replies.all({ ":trigger": t.id, ":target": t.threadId ?? t.id }),
         ),
       })),
     };

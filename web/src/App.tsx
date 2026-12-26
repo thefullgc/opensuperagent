@@ -1,6 +1,10 @@
+import { DropdownMenu } from "radix-ui";
+import { useConfirm } from "@/components/ui/form-context";
 import { t as tr, useLocale } from "./i18n";
-import { LanguageSelector } from "./components/LanguageSelector";
 import { AboutDialog } from "./components/AboutDialog";
+import { DeliveryIssues } from "./pages/DeliveryIssues";
+import { SeedPicker } from "./components/SeedPicker";
+import { Readiness } from "./components/Readiness";
 import { ConnectionsPage } from "./pages/ConnectionsPage";
 import { SkillsPage } from "./pages/SkillsPage";
 import { TasksPage } from "./pages/TasksPage";
@@ -41,7 +45,7 @@ import {
   ShieldCheckIcon,
   SquaresFourIcon,
   StackIcon,
-  TrashIcon,
+  ArchiveIcon,
   WarningCircleIcon,
   XIcon,
   SignOutIcon,
@@ -55,7 +59,7 @@ import {
   subscribeEvents,
   type Overview,
   type SetupStatus,
-  type WorkerDefinition,
+  type AgentDefinition,
 } from "./api";
 import { Button } from "./components/ui/button";
 import {
@@ -66,7 +70,7 @@ import {
   DialogTitle,
 } from "./components/ui/dialog";
 import { DetailPanel, type Selection } from "./components/Details";
-import { WorkerEditor } from "./components/WorkerEditor";
+import { AgentEditor } from "./components/AgentEditor";
 import { modelRef, useSettings } from "./lib/modelref";
 import { SetupWizard } from "./components/SetupWizard";
 import { LoginScreen } from "./components/LoginScreen";
@@ -86,9 +90,13 @@ const ProvidersPage = lazy(() =>
   })),
 );
 const RouterPage = lazy(() =>
-  import("./pages/RouterPage").then((module) => ({ default: module.RouterPage })),
+  import("./pages/RouterPage").then((module) => ({
+    default: module.RouterPage,
+  })),
 );
-const AutomationPage = lazy(() => import("./pages/AutomationPage").then((m) => ({default:m.AutomationPage})));
+const AutomationPage = lazy(() =>
+  import("./pages/AutomationPage").then((m) => ({ default: m.AutomationPage })),
+);
 const AppsPage = lazy(() =>
   import("./pages/AppsPage").then((module) => ({
     default: module.AppsPage,
@@ -107,11 +115,13 @@ import {
   Status,
 } from "./components/shared";
 type Page =
+  | "trace"
+  | "issues"
   | "overview"
   | "console"
   | "tasks"
   | "router"
-  | "workers"
+  | "agents"
   | "skills"
   | "connections"
   | "apps"
@@ -131,27 +141,33 @@ const pages: {
     group: "nav.groupWorkspace",
   },
   {
-    id: "console",
-    label: "nav.console",
-    icon: PaperPlaneTiltIcon,
-    group: "nav.groupWorkspace",
-  },
-  {
     id: "tasks",
     label: "nav.tasks",
     icon: StackIcon,
     group: "nav.groupWorkspace",
   },
   {
-    id: "router",
-    label: "nav.router",
-    icon: ArrowsSplitIcon,
+    id: "trace",
+    label: "nav.trace",
+    icon: ListIcon,
     group: "nav.groupWorkspace",
   },
   {
-    id: "workers",
-    label: "nav.workers",
+    id: "issues",
+    label: "nav.issues",
+    icon: WarningCircleIcon,
+    group: "nav.groupWorkspace",
+  },
+  {
+    id: "agents",
+    label: "nav.agents",
     icon: RobotIcon,
+    group: "nav.groupCapabilities",
+  },
+  {
+    id: "router",
+    label: "nav.router",
+    icon: ArrowsSplitIcon,
     group: "nav.groupCapabilities",
   },
   {
@@ -167,26 +183,33 @@ const pages: {
     group: "nav.groupCapabilities",
   },
   {
-    id: "connections",
-    label: "nav.connections",
-    icon: PlugsConnectedIcon,
-    group: "nav.groupCapabilities",
-  },
-  {
-    id: "schedules",
-    label: "nav.automation",
-    icon: ClockIcon,
-    group: "nav.groupWorkspace",
-  },
-  {
     id: "providers",
     label: "nav.providers",
     icon: CpuIcon,
     group: "nav.groupCapabilities",
   },
+  {
+    id: "connections",
+    label: "nav.connections",
+    icon: PlugsConnectedIcon,
+    group: "nav.groupAccess",
+  },
+  {
+    id: "schedules",
+    label: "nav.automation",
+    icon: ClockIcon,
+    group: "nav.groupAccess",
+  },
+  {
+    id: "console",
+    label: "nav.console",
+    icon: PaperPlaneTiltIcon,
+    group: "nav.groupAccess",
+  },
 ];
 function initialPage(): Page {
-  const hash = location.hash.slice(1);
+  const hash = location.hash.slice(1).split("?")[0];
+  if (hash === "workers") return "agents";
   if (hash === "extensions" || hash === "mcp") return "apps";
   if (hash === "repos") return "schedules";
   return [...pages.map((p) => p.id), "system"].includes(hash)
@@ -202,7 +225,14 @@ export default function App() {
     void api
       .setupStatus()
       .then((status) => setSetup(status))
-      .catch(() => setSetup({ completed: true, skipped: [], hasOwner: false, ready: false }))
+      .catch(() =>
+        setSetup({
+          completed: true,
+          skipped: [],
+          hasOwner: false,
+          ready: false,
+        }),
+      )
       .finally(() => setBooted(true));
   }, []);
 
@@ -235,25 +265,9 @@ function Shell({ onAuthLost }: { onAuthLost: () => void }) {
   useLocale();
   const settings = useSettings();
   const [ownerName, setOwnerName] = useState("");
-  const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const ask = useConfirm();
   const [loggingOut, setLoggingOut] = useState(false);
   const [aboutOpen, setAboutOpen] = useState(false);
-  const userMenuRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!userMenuOpen) return;
-    const close = (e: MouseEvent) => {
-      if (!userMenuRef.current?.contains(e.target as Node)) setUserMenuOpen(false);
-    };
-    const esc = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setUserMenuOpen(false);
-    };
-    document.addEventListener("mousedown", close);
-    document.addEventListener("keydown", esc);
-    return () => {
-      document.removeEventListener("mousedown", close);
-      document.removeEventListener("keydown", esc);
-    };
-  }, [userMenuOpen]);
   const handleLogout = async () => {
     if (loggingOut) return;
     setLoggingOut(true);
@@ -276,15 +290,25 @@ function Shell({ onAuthLost }: { onAuthLost: () => void }) {
   const [connected, setConnected] = useState(false);
   const [selection, setSelection] = useState<Selection>(null);
   const [searchOpen, setSearchOpen] = useState(false);
-  const [consoleWorker, setConsoleWorker] = useState("");
-  const [editingWorker, setEditingWorker] = useState<
-    { definition: WorkerDefinition | null } | undefined
+  const [consoleAgent, setConsoleAgent] = useState("");
+  const [editingAgent, setEditingAgent] = useState<
+    { definition: AgentDefinition | null } | undefined
   >(undefined);
+  const [agentQuery, setAgentQuery] = useState("");
+  const [draft, setDraft] = useState("");
+  const [filters, setFilters] = useState({
+    filter: "all",
+    source: "",
+    agent: "",
+    search: "",
+  });
   const [query, setQuery] = useState("");
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [heroCollapsed, setHeroCollapsed] = useState(() => {
     try {
-      return localStorage.getItem("opensuperagent.overviewHero") === "collapsed";
+      return (
+        localStorage.getItem("opensuperagent.overviewHero") === "collapsed"
+      );
     } catch {
       return false;
     }
@@ -359,12 +383,24 @@ function Shell({ onAuthLost }: { onAuthLost: () => void }) {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key === "k") {
         e.preventDefault();
+        if (
+          document.querySelector(
+            '[role="alertdialog"], [role="dialog"]:not(.search-dialog)',
+          )
+        )
+          return;
         setSearchOpen((v) => !v);
       }
     };
+    function upgradeBookmark() {
+      const hash = location.hash.replace(/^#workers(?=\?|$)/, "#agents");
+      if (hash !== location.hash) history.replaceState(history.state, "", hash);
+    }
+    upgradeBookmark();
     const onHash = () => {
-      if (initialPage() !== "console") setConsoleWorker("");
+      upgradeBookmark();
       setPage(initialPage());
+      setEditingAgent(undefined);
       setSidebarOpen(false);
       // Detail panels are page-scoped overlays: leaving the page closes them
       // instead of letting them float over unrelated content.
@@ -386,8 +422,8 @@ function Shell({ onAuthLost }: { onAuthLost: () => void }) {
       setSelection(null);
     }
   }, []);
-  const openWorker = useCallback(
-    (id: string) => setSelection({ kind: "worker", id }),
+  const openAgent = useCallback(
+    (id: string) => setSelection({ kind: "agent", id }),
     [],
   );
   const openSkill = useCallback(
@@ -398,6 +434,18 @@ function Shell({ onAuthLost }: { onAuthLost: () => void }) {
     (id: string) => setSelection({ kind: "task", id }),
     [],
   );
+  const channels =
+    data?.sources.filter(
+      (s) => s.configured && s.implemented && s.id !== "console",
+    ) ?? [];
+  const degraded = channels.filter((s) => s.transport !== "available").length;
+  const agents =
+    data?.definitions.filter((d) =>
+      [d.id, tr(d.description), ...d.skills]
+        .join(" ")
+        .toLowerCase()
+        .includes(agentQuery.trim().toLowerCase()),
+    ) ?? [];
   const currentNav = pages.find((p) => p.id === page);
   const title = tr(currentNav?.label ?? "nav.system");
   return (
@@ -425,7 +473,11 @@ function Shell({ onAuthLost }: { onAuthLost: () => void }) {
           </span>
         </a>
         <nav aria-label={tr("nav.main")}>
-          {["nav.groupWorkspace", "nav.groupCapabilities"].map((group) => (
+          {[
+            "nav.groupWorkspace",
+            "nav.groupCapabilities",
+            "nav.groupAccess",
+          ].map((group) => (
             <div className="nav-group" key={group}>
               <div className="nav-group-label">{tr(group)}</div>
               {pages
@@ -442,12 +494,15 @@ function Shell({ onAuthLost }: { onAuthLost: () => void }) {
                     {item.id === "tasks" && !!data?.stats.open && (
                       <b className="nav-count">{data.stats.open}</b>
                     )}
+                    {item.id === "issues" && !!data?.stats.deliveryIssues && (
+                      <b className="nav-count">{data.stats.deliveryIssues}</b>
+                    )}
                     {item.id === "skills" && (
                       <span className="nav-number">
                         {data?.skills.length ?? 0}
                       </span>
                     )}
-                    {item.id === "workers" && (
+                    {item.id === "agents" && (
                       <span className="nav-number">
                         {data?.definitions.length ?? 0}
                       </span>
@@ -486,7 +541,6 @@ function Shell({ onAuthLost }: { onAuthLost: () => void }) {
             <b>{title}</b>
           </div>
           <div className="topbar-actions">
-            <LanguageSelector />
             <button
               className="search-trigger"
               onClick={() => setSearchOpen(true)}
@@ -508,19 +562,23 @@ function Shell({ onAuthLost }: { onAuthLost: () => void }) {
             >
               <ArrowClockwiseIcon className={refreshing ? "spin" : ""} />
             </Button>
-            <div className="user-menu" ref={userMenuRef}>
-              <button
-                type="button"
-                className="user-avatar small user-menu-trigger"
-                aria-label={tr("shell.accountMenu")}
-                aria-expanded={userMenuOpen}
-                aria-haspopup="menu"
-                onClick={() => setUserMenuOpen((v) => !v)}
-              >
-                {(ownerName || tr("nav.owner")).slice(0, 1).toUpperCase()}
-              </button>
-              {userMenuOpen && (
-                <div className="user-menu-pop" role="menu">
+            <DropdownMenu.Root modal={false}>
+              <DropdownMenu.Trigger asChild>
+                <button
+                  type="button"
+                  className="user-avatar small user-menu-trigger"
+                  aria-label={tr("shell.accountMenu")}
+                >
+                  {(ownerName || tr("nav.owner")).slice(0, 1).toUpperCase()}
+                </button>
+              </DropdownMenu.Trigger>
+              <DropdownMenu.Portal>
+                <DropdownMenu.Content
+                  className="user-menu-pop"
+                  align="end"
+                  sideOffset={8}
+                  collisionPadding={12}
+                >
                   <div className="user-menu-head">
                     <span className="user-avatar small">
                       {(ownerName || tr("nav.owner")).slice(0, 1).toUpperCase()}
@@ -530,31 +588,32 @@ function Shell({ onAuthLost }: { onAuthLost: () => void }) {
                       <small>{tr("shell.accountOwner")}</small>
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    role="menuitem"
+
+                  <DropdownMenu.Item
                     className="user-menu-item"
-                    onClick={() => {
-                      setUserMenuOpen(false);
-                      setAboutOpen(true);
-                    }}
+                    onSelect={() => navigate("system")}
+                  >
+                    <GearSixIcon size={15} />
+                    {tr("nav.system")}
+                  </DropdownMenu.Item>
+                  <DropdownMenu.Item
+                    className="user-menu-item"
+                    onSelect={() => setAboutOpen(true)}
                   >
                     <InfoIcon size={15} />
                     {tr("shell.about")}
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
+                  </DropdownMenu.Item>
+                  <DropdownMenu.Item
                     className="user-menu-item danger"
                     disabled={loggingOut}
-                    onClick={() => void handleLogout()}
+                    onSelect={() => void handleLogout()}
                   >
                     <SignOutIcon size={15} />
                     {loggingOut ? tr("shell.loggingOut") : tr("shell.logout")}
-                  </button>
-                </div>
-              )}
-            </div>
+                  </DropdownMenu.Item>
+                </DropdownMenu.Content>
+              </DropdownMenu.Portal>
+            </DropdownMenu.Root>
           </div>
           <AboutDialog open={aboutOpen} onClose={() => setAboutOpen(false)} />
         </header>
@@ -584,14 +643,14 @@ function Shell({ onAuthLost }: { onAuthLost: () => void }) {
                 <>
                   {heroCollapsed ? (
                     <div className="page-heading-compact">
-                      <span className="page-eyebrow">WORKSPACE OVERVIEW</span>
+                      <span className="page-eyebrow">OPERATIONS</span>
                       <span className="heading-actions">
                         <Button
                           onClick={() => (location.hash = "#console")}
                           className="primary-action"
                         >
                           <PlusIcon />
-                          {tr("common.newGoal")}{" "}
+                          {tr("nav.console")}{" "}
                         </Button>
                         <Button
                           variant="ghost"
@@ -605,11 +664,9 @@ function Shell({ onAuthLost }: { onAuthLost: () => void }) {
                     </div>
                   ) : (
                     <PageHeading
-                      eyebrow="WORKSPACE OVERVIEW"
+                      eyebrow="OPERATIONS"
                       title={tr("overview.title")}
-                      description={tr(
-                        "overview.description",
-                      )}
+                      description={tr("overview.description")}
                       action={
                         <span className="heading-actions">
                           <Button
@@ -617,7 +674,7 @@ function Shell({ onAuthLost }: { onAuthLost: () => void }) {
                             className="primary-action"
                           >
                             <PlusIcon />
-                            {tr("common.newGoal")}{" "}
+                            {tr("nav.console")}{" "}
                           </Button>
                           <Button
                             variant="ghost"
@@ -631,7 +688,30 @@ function Shell({ onAuthLost }: { onAuthLost: () => void }) {
                       }
                     />
                   )}
+                  <Readiness data={data} />
                   <div className="stats-strip">
+                    <Stat
+                      label={tr("ops.agent")}
+                      value={data.definitions.length}
+                      detail={tr("overview.statAgentsDetail", {
+                        v0: data.stats.capacity,
+                      })}
+                      icon={RobotIcon}
+                      onClick={() => navigate("agents")}
+                    />
+                    <Stat
+                      label={tr("ops.channelCount")}
+                      value={channels.length}
+                      detail={
+                        degraded
+                          ? tr("ops.channelError", { v0: degraded })
+                          : tr("ops.history", {
+                              v0: channels.reduce((sum, s) => sum + s.count, 0),
+                            })
+                      }
+                      icon={PlugsConnectedIcon}
+                      onClick={() => navigate("connections")}
+                    />
                     <Stat
                       label={tr("overview.statOpen")}
                       value={data.stats.open}
@@ -639,50 +719,27 @@ function Shell({ onAuthLost }: { onAuthLost: () => void }) {
                         v0: data.stats.active,
                       })}
                       icon={StackIcon}
+                      onClick={() => {
+                        setFilters({
+                          filter: "open",
+                          agent: "",
+                          source: "",
+                          search: "",
+                        });
+                        navigate("tasks");
+                      }}
                     />
                     <Stat
-                      label="Workers"
-                      value={data.definitions.length}
-                      detail={tr("overview.statWorkersDetail", {
-                        v0: data.stats.capacity,
+                      label={tr("nav.issues")}
+                      value={data.stats.deliveryIssues}
+                      detail={tr("ops.issueDetail", {
+                        v0: data.stats.pendingDeliveries,
                       })}
-                      icon={RobotIcon}
-                    />
-                    <Stat
-                      label={tr("overview.statSkills")}
-                      value={data.skills.length}
-                      detail={tr("overview.statSkillsDetail")}
-                      icon={BooksIcon}
-                    />
-                    <Stat
-                      label={tr("overview.statRuns")}
-                      value={data.stats.runs}
-                      detail={tr("overview.statRunsDetail", {
-                        v0: data.stats.completed,
-                      })}
-                      icon={ArrowClockwiseIcon}
+                      icon={WarningCircleIcon}
+                      onClick={() => navigate("issues")}
                     />
                   </div>
                   <section className="flow-panel">
-                    <SectionTitle
-                      title={tr("overview.flowTitle")}
-                      meta={
-                        <>
-                          <span className="live-label">
-                            <i />
-                            {tr("overview.liveStatus")}{" "}
-                          </span>
-                          <span className="dot-separator">·</span>
-                          {tr("overview.flowHint")}{" "}
-                        </>
-                      }
-                      action={
-                        <span className="subtle-tag">
-                          <ArrowsSplitIcon size={14} />
-                          {tr("overview.flowTag")}{" "}
-                        </span>
-                      }
-                    />
                     <Suspense
                       fallback={
                         <div className="flow-canvas loading-state">
@@ -693,7 +750,17 @@ function Shell({ onAuthLost }: { onAuthLost: () => void }) {
                       <FlowCanvas
                         data={data}
                         onNavigate={navigate}
-                        onWorker={openWorker}
+                        onAgent={openAgent}
+                        onTask={openTask}
+                        onTasks={(filter) => {
+                          setFilters({
+                            filter,
+                            agent: "",
+                            source: "",
+                            search: "",
+                          });
+                          navigate("tasks");
+                        }}
                       />
                     </Suspense>
                   </section>
@@ -701,15 +768,24 @@ function Shell({ onAuthLost }: { onAuthLost: () => void }) {
                     <section className="panel recent-tasks">
                       <SectionTitle
                         title={tr("overview.recentTasks")}
-                        meta={tr("overview.recentTasksMeta", { v0: data.tasks.length })}
+                        meta={tr("overview.recentTasksMeta", {
+                          v0: data.tasks.length,
+                        })}
                         action={
                           <Button
                             variant="ghost"
                             size="sm"
-                            onClick={() => navigate("tasks")}
+                            onClick={() => {
+                              setFilters({
+                                filter: "all",
+                                agent: "",
+                                source: "",
+                                search: "",
+                              });
+                              navigate("tasks");
+                            }}
                           >
-                            {tr("common.allTasks")}{" "}
-                            <ArrowRightIcon />
+                            {tr("common.allTasks")} <ArrowRightIcon />
                           </Button>
                         }
                       />
@@ -739,77 +815,116 @@ function Shell({ onAuthLost }: { onAuthLost: () => void }) {
                   </div>
                 </>
               )}
+              {["tasks", "console", "router"].includes(page) && (
+                <Readiness data={data} external={false} />
+              )}
+              {page === "issues" && (
+                <DeliveryIssues data={data} notify={notify} refresh={refresh} />
+              )}
               {page === "tasks" && (
                 <TasksPage
+                  filters={filters}
+                  onFilter={setFilters}
                   data={data}
                   onTask={openTask}
                   onCreate={() => (location.hash = "#console")}
                 />
               )}
               {page === "router" && (
-                <Suspense fallback={<div className="page-loading"><CircleNotchIcon className="spin" size={26} /></div>}>
+                <Suspense
+                  fallback={
+                    <div className="page-loading">
+                      <CircleNotchIcon className="spin" size={26} />
+                    </div>
+                  }
+                >
                   <RouterPage
+                    key={location.hash}
+                    initialRun={new URLSearchParams(
+                      location.hash.split("?")[1],
+                    ).get("run")}
                     data={data}
                     onTask={openTask}
-                    onWorker={openWorker}
+                    onAgent={openAgent}
                     refresh={refresh}
                     notify={notify}
                   />
                 </Suspense>
               )}
-              {page === "workers" && (
+              {page === "agents" && (
                 <>
                   <PageHeading
-                    eyebrow="WORKERS"
-                    title={tr("workers.title")}
-                    description={tr(
-                      "workers.description",
-                    )}
+                    eyebrow="AGENTS"
+                    title={tr("agents.title")}
+                    description={tr("agents.description")}
                     action={
                       <span className="heading-actions">
                         <span className="subtle-tag">
                           <RobotIcon size={15} />
-                          {data.definitions.length}
-                          {" "}{tr("workers.countDefinitions")}{" "}
+                          {data.definitions.length}{" "}
+                          {tr("agents.countDefinitions")}{" "}
                         </span>
+                        <SeedPicker
+                          data={data}
+                          notify={notify}
+                          refresh={refresh}
+                        />
                         <Button
-                          variant="outline"
-                          onClick={() =>
-                            setEditingWorker({ definition: null })
-                          }
+                          onClick={() => setEditingAgent({ definition: null })}
                         >
                           <PlusIcon />
-                          {tr("workers.add")}
+                          {tr("agents.add")}
                         </Button>
                       </span>
                     }
                   />
+                  {!!data.definitions.length && (
+                    <div className="ops-search">
+                      <MagnifyingGlassIcon />
+                      <input
+                        placeholder={tr("ops.search")}
+                        aria-label={tr("ops.search")}
+                        type="search"
+                        value={agentQuery}
+                        onChange={(e) => setAgentQuery(e.target.value)}
+                      />
+                    </div>
+                  )}
+                  {!agents.length && !!data.definitions.length && (
+                    <EmptyState title={tr("ops.noMatch")} />
+                  )}
                   <div className="catalog-grid">
-                    {data.definitions.map((d) => {
+                    {agents.map((d) => {
                       const tasks = data.tasks.filter(
                         (t) => t.definition.id === d.id,
                       );
                       return (
-                        <div className="worker-card" key={d.id}>
-                          <div className="worker-card-top">
+                        <div className="agent-card" key={d.id}>
+                          <div className="agent-card-top">
                             <span className="object-icon teal">
                               <RobotIcon size={26} />
                             </span>
-                            <span className="worker-card-actions">
-                              <Button variant="ghost" size="sm"
-                                title={tr("workers.use", {v0:d.id})}
-                                aria-label={tr("workers.use", {v0:d.id})}
-                                onClick={()=>{setConsoleWorker(d.id);navigate("console")}}>
-                                <PaperPlaneTiltIcon/>
+                            <span className="agent-card-actions">
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                title={tr("agents.use", { v0: d.id })}
+                                aria-label={tr("agents.use", { v0: d.id })}
+                                onClick={() => {
+                                  setConsoleAgent(d.id);
+                                  navigate("console");
+                                }}
+                              >
+                                <PaperPlaneTiltIcon />
                               </Button>
                               <Button
                                 type="button"
                                 variant="ghost"
                                 size="sm"
-                                title={tr("workers.edit")}
-                                aria-label={tr("workers.edit")}
+                                title={tr("agents.edit")}
+                                aria-label={tr("agents.edit")}
                                 onClick={() =>
-                                  setEditingWorker({ definition: d })
+                                  setEditingAgent({ definition: d })
                                 }
                               >
                                 <PencilSimpleIcon />
@@ -818,17 +933,26 @@ function Shell({ onAuthLost }: { onAuthLost: () => void }) {
                                 type="button"
                                 variant="ghost"
                                 size="sm"
-                                title={tr("workers.delete")}
-                                aria-label={tr("workers.delete")}
-                                onClick={() => {
-                                  if (!confirm(tr("workers.deleteConfirm", { v0: d.id }))) return;
+                                title={tr("agents.delete")}
+                                aria-label={tr("agents.delete")}
+                                onClick={async () => {
+                                  if (
+                                    !(await ask({
+                                      message: tr("agents.deleteConfirm", {
+                                        v0: d.id,
+                                      }),
+                                      action: tr("agents.delete"),
+                                      danger: true,
+                                    }))
+                                  )
+                                    return;
                                   void api
                                     .deleteDefinition(d.id)
                                     .then(() => refresh())
                                     .catch((err) => notify(String(err), true));
                                 }}
                               >
-                                <TrashIcon />
+                                <ArchiveIcon />
                               </Button>
                               <ArrowUpRightIcon size={19} />
                             </span>
@@ -840,15 +964,17 @@ function Shell({ onAuthLost }: { onAuthLost: () => void }) {
                           <h2>
                             <button
                               type="button"
-                              className="worker-card-open"
-                              aria-label={tr("workers.openDetail", { v0: d.id })}
-                              onClick={() => openWorker(d.id)}
+                              className="agent-card-open"
+                              aria-label={tr("agents.openDetail", {
+                                v0: d.id,
+                              })}
+                              onClick={() => openAgent(d.id)}
                             >
                               {d.id}
                             </button>
                           </h2>
                           <p>{tr(d.description)}</p>
-                          <div className="worker-model">
+                          <div className="agent-model">
                             <CpuIcon size={15} />
                             {(() => {
                               const ref = modelRef(d, settings);
@@ -856,7 +982,7 @@ function Shell({ onAuthLost }: { onAuthLost: () => void }) {
                                 <span>
                                   {ref.primary}
                                   {ref.secondary && (
-                                    <small className="worker-model-resolved">
+                                    <small className="agent-model-resolved">
                                       {ref.secondary}
                                     </small>
                                   )}
@@ -864,35 +990,62 @@ function Shell({ onAuthLost }: { onAuthLost: () => void }) {
                               );
                             })()}
                           </div>
-                          <div className="worker-capabilities">
+                          <div className="agent-capabilities">
                             <span>
-                              {d.tools.length}
-                              {" "}{tr("workers.countTools")}
+                              {d.tools.length} {tr("agents.countTools")}
                             </span>
                             <span>
-                              {d.skills.length}
-                              {" "}{tr("workers.countSkillRefs")}
+                              {d.skills.length} {tr("agents.countSkillRefs")}
                             </span>
-                            <span>{d.mcpServers?.length??0} {tr("workers.appCount")}</span>
+                            <span>
+                              {d.mcpServers?.length ?? 0}{" "}
+                              {tr("agents.appCount")}
+                            </span>
                           </div>
-                          <div className="worker-skills">
-                            {d.mcpServers?.map(id=>{
-                              const app=settings?.mcpServers?.find(s=>s.id===id);
-                              return <span className="worker-app" key={"app-"+id}>
-                                <GridFourIcon size={12}/>{app?.name??id}
-                                {app&&!app.enabled&&" · "+tr("apps.disabled")}
-                              </span>
+                          <div className="agent-skills">
+                            {d.mcpServers?.map((id) => {
+                              const app = settings?.mcpServers?.find(
+                                (s) => s.id === id,
+                              );
+                              return (
+                                <span className="agent-app" key={"app-" + id}>
+                                  <GridFourIcon size={12} />
+                                  {app?.name ?? id}
+                                  {app &&
+                                    !app.enabled &&
+                                    " · " + tr("apps.disabled")}
+                                </span>
+                              );
                             })}
                             {d.skills.map((s) => (
                               <span key={s}>{s}</span>
                             ))}
                           </div>
-                          <div className="worker-card-footer">
+                          <div className="agent-card-footer">
                             <span>
-                              <i className="state-dot running" />
-                              {tr("common.enabled")}{" "}
+                              <i
+                                className={
+                                  data.agent === "unconfigured"
+                                    ? "state-dot"
+                                    : "state-dot running"
+                                }
+                              />
+                              {data.agent === "unconfigured"
+                                ? tr("ops.needModel")
+                                : tr("common.enabled")}
                             </span>
-                            <span>
+                            <button
+                              className="ops-agent-tasks"
+                              onClick={() => {
+                                setFilters({
+                                  filter: "all",
+                                  agent: d.id,
+                                  source: "",
+                                  search: "",
+                                });
+                                navigate("tasks");
+                              }}
+                            >
                               {
                                 tasks.filter((t) =>
                                   ["active", "waiting", "pending"].includes(
@@ -900,48 +1053,75 @@ function Shell({ onAuthLost }: { onAuthLost: () => void }) {
                                   ),
                                 ).length
                               }{" "}
-                              {tr("workers.tasksActive")}{" "}
-                              {tasks.length}
-                              {" "}{tr("common.count.tasks")}{" "}
-                            </span>
+                              {tr("agents.tasksActive")} {tasks.length}{" "}
+                              {tr("common.count.tasks")} ↗
+                            </button>
                           </div>
                         </div>
                       );
                     })}
                   </div>
-                  {editingWorker && (
-                    <WorkerEditor
-                      definition={editingWorker.definition}
+                  {!!data.inactiveDefinitions.length && (
+                    <details className="ops-archived">
+                      <summary>
+                        {tr("ops.archived")} · {data.inactiveDefinitions.length}
+                      </summary>
+                      <p>{tr("ops.archiveHint")}</p>
+                      {data.inactiveDefinitions.map((d) => (
+                        <div key={d.id}>
+                          <strong>{d.id}</strong>
+                          <span>{tr(d.description)}</span>
+                          <Button
+                            variant="outline"
+                            onClick={() => setEditingAgent({ definition: d })}
+                          >
+                            {tr("ops.restore")}
+                          </Button>
+                        </div>
+                      ))}
+                    </details>
+                  )}
+                  {editingAgent && (
+                    <AgentEditor
+                      existingIds={[
+                        ...data.definitions,
+                        ...data.inactiveDefinitions,
+                      ].map((d) => d.id)}
+                      restoring={data.inactiveDefinitions.some(
+                        (d) => d.id === editingAgent.definition?.id,
+                      )}
+                      definition={editingAgent.definition}
                       skills={data.skills.map((skill) => skill.name)}
                       skillDescriptions={Object.fromEntries(
-                        data.skills.map((skill) => [skill.name, skill.description]),
+                        data.skills.map((skill) => [
+                          skill.name,
+                          skill.description,
+                        ]),
                       )}
                       profiles={[
                         ...new Set(data.definitions.map((d) => d.model)),
                       ]}
-                      open={editingWorker !== undefined}
+                      open={editingAgent !== undefined}
                       onOpenChange={(open) => {
-                        if (!open) setEditingWorker(undefined);
+                        if (!open) setEditingAgent(undefined);
                       }}
                       onSaved={() => {
-                        setEditingWorker(undefined);
-                        notify(tr("workers.saved"));
+                        setEditingAgent(undefined);
+                        notify(tr("agents.saved"));
                         void refresh();
                       }}
                     />
                   )}
                   {!data.definitions.length && (
-                    <EmptyState title={tr("workers.empty")}>
-                      {tr("workers.emptyHint")}{" "}
+                    <EmptyState title={tr("agents.empty")}>
+                      {tr("agents.emptyHint")}{" "}
                     </EmptyState>
                   )}
                   <div className="architecture-note">
                     <ShieldCheckIcon size={22} />
                     <div>
-                      <h3>{tr("workers.noteTitle")}</h3>
-                      <p>
-                        {tr("workers.noteBody")}{" "}
-                      </p>
+                      <h3>{tr("agents.noteTitle")}</h3>
+                      <p>{tr("agents.noteBody")} </p>
                     </div>
                   </div>
                 </>
@@ -950,13 +1130,14 @@ function Shell({ onAuthLost }: { onAuthLost: () => void }) {
                 <SkillsPage
                   data={data}
                   onSkill={openSkill}
-                  onWorker={openWorker}
+                  onAgent={openAgent}
                   refresh={refresh}
                   notify={notify}
                 />
               )}
-              {page === "connections" && (
+              {(page === "connections" || page === "trace") && (
                 <ConnectionsPage
+                  trace={page === "trace"}
                   data={data}
                   onSelect={setSelection}
                   onTask={openTask}
@@ -964,18 +1145,35 @@ function Shell({ onAuthLost }: { onAuthLost: () => void }) {
               )}
               {page === "console" && data && (
                 <ConsolePage
-                  initialWorker={consoleWorker}
+                  draft={draft}
+                  setDraft={setDraft}
+                  agentId={consoleAgent}
+                  setAgentId={setConsoleAgent}
                   data={data}
                   onTask={(id) => setSelection({ kind: "task", id })}
                   onChanged={() => void refresh()}
                 />
               )}
               {(page === "apps" || page === "schedules") && (
-                <Suspense fallback={<div className="loading-state">{tr("shell.loading")}</div>}>
+                <Suspense
+                  fallback={
+                    <div className="loading-state">{tr("shell.loading")}</div>
+                  }
+                >
                   {page === "apps" ? (
-                    <AppsPage data={data} notify={notify} onWorker={openWorker} onChanged={() => void refresh()} />
+                    <AppsPage
+                      data={data}
+                      notify={notify}
+                      onAgent={openAgent}
+                      onChanged={() => void refresh()}
+                    />
                   ) : (
-                    <AutomationPage data={data} notify={notify} onTask={openTask} onChanged={() => void refresh()} />
+                    <AutomationPage
+                      data={data}
+                      notify={notify}
+                      onTask={openTask}
+                      onChanged={() => void refresh()}
+                    />
                   )}
                 </Suspense>
               )}
@@ -1001,8 +1199,7 @@ function Shell({ onAuthLost }: { onAuthLost: () => void }) {
           )}
           <footer className="page-footer">
             <span>
-              OpenSuperAgent <span> / </span>
-              {" "}{tr("shell.footerTagline")}{" "}
+              OpenSuperAgent <span> / </span> {tr("shell.footerTagline")}{" "}
             </span>
             <span>
               <span
@@ -1083,14 +1280,14 @@ function Shell({ onAuthLost }: { onAuthLost: () => void }) {
                     <button
                       key={d.id}
                       onClick={() => {
-                        openWorker(d.id);
+                        openAgent(d.id);
                         setSearchOpen(false);
                       }}
                     >
                       <RobotIcon />
                       <span>
                         <b>{d.id}</b>
-                        <small>{tr("common.workerDefinition")}</small>
+                        <small>{tr("common.agentDefinition")}</small>
                       </span>
                       <ArrowUpRightIcon />
                     </button>
@@ -1120,8 +1317,8 @@ function Shell({ onAuthLost }: { onAuthLost: () => void }) {
               </>
             )}
             <p className="search-hint">
-              {query ? tr("shell.searchEnd") : tr("shell.searchNarrow")}
-              {" "}{tr("shell.searchEsc")}{" "}
+              {query ? tr("shell.searchEnd") : tr("shell.searchNarrow")}{" "}
+              {tr("shell.searchEsc")}{" "}
             </p>
           </div>
         </DialogContent>
@@ -1133,7 +1330,10 @@ function Shell({ onAuthLost }: { onAuthLost: () => void }) {
         >
           {toast.error ? <WarningCircleIcon /> : <CheckCircleIcon />}
           <span>{toast.text}</span>
-          <button aria-label={tr("shell.closeToast")} onClick={() => setToast(null)}>
+          <button
+            aria-label={tr("shell.closeToast")}
+            onClick={() => setToast(null)}
+          >
             <XIcon />
           </button>
         </div>
@@ -1146,7 +1346,9 @@ function Stat({
   value,
   detail,
   icon: Icon,
+  onClick,
 }: {
+  onClick: () => void;
   label: string;
   value: number;
   detail: string;
@@ -1154,13 +1356,13 @@ function Stat({
 }) {
   useLocale();
   return (
-    <div className="stat">
+    <button type="button" onClick={onClick} className="stat">
       <div>
         <span>{tr(label)}</span>
         <Icon size={18} />
       </div>
-      <strong>{value.toString().padStart(2, "0")}</strong>
+      <strong>{value}</strong>
       <p>{detail}</p>
-    </div>
+    </button>
   );
 }

@@ -1,3 +1,4 @@
+import { useConfirm } from "@/components/ui/form-context";
 import { t as tr, useLocale } from "../i18n";
 import { useState } from "react";
 import type { Overview } from "../api";
@@ -7,11 +8,7 @@ import {
   ArrowUpRightIcon,
   MagnifyingGlassIcon,
 } from "@phosphor-icons/react";
-import {
-  PencilSimpleIcon,
-  PlusIcon,
-  TrashIcon,
-} from "@phosphor-icons/react";
+import { PencilSimpleIcon, PlusIcon, TrashIcon } from "@phosphor-icons/react";
 import { api } from "../api";
 import { SkillEditor } from "../components/SkillEditor";
 import { Button } from "../components/ui/button";
@@ -19,19 +16,22 @@ import { PageHeading, EmptyState } from "../components/shared";
 export function SkillsPage({
   data,
   onSkill,
-  onWorker,
+  onAgent,
   refresh,
   notify,
 }: {
   data: Overview;
   onSkill: (id: string) => void;
-  onWorker: (id: string) => void;
+  onAgent: (id: string) => void;
   refresh: () => Promise<void> | void;
   notify: (text: string, error?: boolean) => void;
 }) {
+  const ask = useConfirm();
   useLocale();
   const [search, setSearch] = useState("");
-  const [editing, setEditing] = useState<{ skill: string | null } | undefined>(undefined);
+  const [editing, setEditing] = useState<{ skill: string | null } | undefined>(
+    undefined,
+  );
   const skills = data.skills.filter((s) =>
     `${s.name} ${s.description}`.toLowerCase().includes(search.toLowerCase()),
   );
@@ -40,17 +40,17 @@ export function SkillsPage({
       <PageHeading
         eyebrow="SKILL LIBRARY"
         title={tr("skills.title")}
-        description={tr(
-          "skills.description",
-        )}
+        description={tr("skills.description")}
         action={
           <span className="heading-actions">
             <span className="subtle-tag">
               <BooksIcon size={15} />
-              {data.skills.length}
-              {" "}{tr("skills.count")}{" "}
+              {data.skills.length} {tr("skills.count")}{" "}
             </span>
-            <Button variant="outline" onClick={() => setEditing({ skill: null })}>
+            <Button
+              variant="outline"
+              onClick={() => setEditing({ skill: null })}
+            >
               <PlusIcon />
               {tr("skills.add")}
             </Button>
@@ -68,13 +68,11 @@ export function SkillsPage({
               aria-label={tr("skills.search")}
             />
           </div>
-          <span className="muted">
-            {tr("skills.toolbarMeta")}
-          </span>
+          <span className="muted">{tr("skills.toolbarMeta")}</span>
         </div>
         <div className="skills-list">
           {skills.map((skill) => {
-            const workers = data.definitions.filter((d) =>
+            const agents = data.definitions.filter((d) =>
               d.skills.includes(skill.name),
             );
             return (
@@ -93,12 +91,11 @@ export function SkillsPage({
                 </button>
                 <div className="skill-references">
                   <small>
-                    {workers.length}
-                    {" "}{tr("skills.countWorkerRefs")}
+                    {agents.length} {tr("skills.countAgentRefs")}
                   </small>
                   <div>
-                    {workers.map((w) => (
-                      <button key={w.id} onClick={() => onWorker(w.id)}>
+                    {agents.map((w) => (
+                      <button key={w.id} onClick={() => onAgent(w.id)}>
                         <RobotIcon size={13} />
                         {w.id}
                       </button>
@@ -117,8 +114,14 @@ export function SkillsPage({
                   variant="ghost"
                   size="icon"
                   aria-label={tr("skills.delete")}
-                  onClick={() => {
-                    if (!confirm(tr("skills.deleteConfirm", { v0: skill.name })))
+                  onClick={async () => {
+                    if (
+                      !(await ask({
+                        message: tr("skills.deleteConfirm", { v0: skill.name }),
+                        action: tr("skills.delete"),
+                        danger: true,
+                      }))
+                    )
                       return;
                     void api
                       .deleteSkill(skill.name)
@@ -151,6 +154,7 @@ export function SkillsPage({
       </section>
       {editing && (
         <SkillEditor
+          existingNames={data.skills.map((s) => s.name)}
           definitions={data.definitions}
           skill={editing.skill}
           open={editing !== undefined}
@@ -168,9 +172,7 @@ export function SkillsPage({
         <BooksIcon size={22} />
         <div>
           <h3>{tr("skills.noteTitle")}</h3>
-          <p>
-            {tr("skills.noteBody")}{" "}
-          </p>
+          <p>{tr("skills.noteBody")} </p>
         </div>
       </div>
     </>

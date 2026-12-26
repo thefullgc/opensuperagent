@@ -5,7 +5,7 @@ import type { AppConfig } from "../../../config.js";
 import type { FacadeFactory } from "../../../session/manager.js";
 import { createPizzaFacadeFactory } from "../../../session/pizza-agent.js";
 import { ModelProxy } from "../egress.js";
-import { WorkerSession } from "./rpc-host.js";
+import { AgentSession } from "./rpc-host.js";
 import type { InProcessFacadeDeps } from "../inprocess.js";
 import {
   BackendSelectionError,
@@ -74,7 +74,7 @@ export function resolveBwrapConfig(config: AppConfig): ResolvedBwrap {
 
 /**
  * bubblewrap backend. `runner: shell` sandboxes each command and keeps Pizza
- * in this process. `runner: session` moves Worker Pizza into a long-lived
+ * in this process. `runner: session` moves Agent Pizza into a long-lived
  * child. Router and Watchdog stay in-process either way.
  */
 export class BwrapBackend implements ExecutionBackend {
@@ -86,7 +86,7 @@ export class BwrapBackend implements ExecutionBackend {
   private readonly taskDirs = new Map<string, string>();
   private readonly systemdScopes = new Map<string, Set<string>>();
   private readonly scopes = new Map<string, Set<AbortController>>();
-  private readonly workers = new Map<string, WorkerSession>();
+  private readonly agents = new Map<string, AgentSession>();
   private proxy?: ModelProxy;
   private scopeSeq = 0;
   private readonly executor: ShellExecutor = {
@@ -133,11 +133,11 @@ export class BwrapBackend implements ExecutionBackend {
       if (sessionStaysInProcess(input.session.owner, this.options.runner)) {
         return hostFactory(input);
       }
-      return this.openWorker(input);
+      return this.openAgent(input);
     };
   }
 
-  private async openWorker(input: {
+  private async openAgent(input: {
     session: Parameters<FacadeFactory>[0]["session"];
     cwd?: string;
     systemPrompt?: string;
@@ -151,9 +151,9 @@ export class BwrapBackend implements ExecutionBackend {
     }
     const proxy = await this.ensureProxy();
     const taskId = input.session.owner;
-    const existing = this.workers.get(taskId);
+    const existing = this.agents.get(taskId);
     if (existing?.alive()) return existing.handle;
-    const worker = new WorkerSession({
+    const agent = new AgentSession({
       session: input.session,
       cwd: input.cwd,
       systemPrompt: input.systemPrompt,
@@ -175,14 +175,14 @@ export class BwrapBackend implements ExecutionBackend {
       },
       killScopeUnit: (scope) => this.killSystemdScope(scope),
     });
-    this.workers.set(taskId, worker);
+    this.agents.set(taskId, agent);
     try {
-      await worker.start();
+      await agent.start();
     } catch (error) {
-      this.workers.delete(taskId);
+      this.agents.delete(taskId);
       throw error;
     }
-    return worker.handle;
+    return agent.handle;
   }
 
   private async ensureProxy(): Promise<ModelProxy> {
@@ -198,8 +198,8 @@ export class BwrapBackend implements ExecutionBackend {
   }
 
   async killScope(taskId: string, reason: string): Promise<void> {
-    const worker = this.workers.get(taskId);
-    if (worker) await worker.shutdown(reason);
+    const agent = this.agents.get(taskId);
+    if (agent) await agent.shutdown(reason);
     const dir = this.taskDirs.get(taskId);
     if (dir) killCgroup(dir);
     for (const scope of this.systemdScopes.get(taskId) ?? []) {
@@ -216,11 +216,11 @@ export class BwrapBackend implements ExecutionBackend {
       ...this.scopes.keys(),
       ...this.taskDirs.keys(),
       ...this.systemdScopes.keys(),
-      ...this.workers.keys(),
+      ...this.agents.keys(),
     ]);
     for (const taskId of taskIds) await this.killScope(taskId, "close");
-    for (const worker of this.workers.values()) await worker.handle.close();
-    this.workers.clear();
+    for (const agent of this.agents.values()) await agent.handle.close();
+    this.agents.clear();
     if (this.proxy) await this.proxy.close();
     this.proxy = undefined;
     for (const dir of this.taskDirs.values()) {
@@ -437,7 +437,7 @@ export class BwrapBackend implements ExecutionBackend {
   }
 }
 
-/** Router and Watchdog stay in this process. Only a Worker uses the session child. */
+/** Router and Watchdog stay in this process. Only an Agent uses the session child. */
 export function sessionStaysInProcess(
   owner: string,
   runner: "shell" | "session",

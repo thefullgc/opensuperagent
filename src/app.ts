@@ -19,10 +19,10 @@ import { SessionManager, type FacadeFactory } from "./session/index.js";
 import { ensurePizzaRuntime } from "./session/pizza-agent.js";
 import { RouterTools, RouterLoop } from "./router/index.js";
 import { buildRouterSystemPrompt } from "./router/prompts.js";
-import { WorkerControls, WorkerLoop } from "./worker/index.js";
-import { buildWorkerPrompt, workerCapabilities } from "./worker/loop.js";
-import { notifyParent } from "./worker/notify-parent.js";
-import { readProjectContext } from "./worker/project-context.js";
+import { AgentControls, AgentLoop } from "./agent/index.js";
+import { buildAgentPrompt, agentCapabilities } from "./agent/loop.js";
+import { notifyParent } from "./agent/notify-parent.js";
+import { readProjectContext } from "./agent/project-context.js";
 import { buildWatchdogSystemPrompt } from "./watchdog/index.js";
 import type { ModelSelection } from "./types.js";
 import { Supervisor } from "./supervisor/index.js";
@@ -76,8 +76,8 @@ export class App {
   readonly sessions: SessionManager;
   readonly routerTools: RouterTools;
   readonly routerLoop: RouterLoop;
-  readonly workerControls: WorkerControls;
-  readonly workerLoop: WorkerLoop;
+  readonly agentControls: AgentControls;
+  readonly agentLoop: AgentLoop;
   readonly watchdogLoop: WatchdogLoop;
   readonly supervisor: Supervisor;
   readonly settings: SettingsStore;
@@ -187,7 +187,7 @@ export class App {
           const schedule = this.store.schedules.get(spec.scheduleId)!;
           this.store.schedules.recordRun(res.trigger.id, schedule.id, !!spec.manual, spec.firedFor);
           if (schedule.definition) {
-            // A pinned worker must never fall back to a different model-selected role.
+            // A pinned agent must never fall back to a different model-selected role.
             this.store.inbox.markDone(res.inboxItemIds);
             try {
               this.routerTools.startTask({
@@ -283,10 +283,11 @@ export class App {
           const repo = this.store.repositories.get(repoId);
           return repo?.authMode === "ssh" ? { sshKey: secret } : { token: secret };
         },
+        acknowledgeFeishu: () => this.settings.adapters.feishu.acknowledgeTasks,
         onTaskSettled,
       },
     );
-    this.workerControls = new WorkerControls(
+    this.agentControls = new AgentControls(
       this.store,
       this.delivery,
       onTaskSettled,
@@ -295,26 +296,26 @@ export class App {
     const deps = {
       store: this.store,
       routerTools: this.routerTools,
-      workerControls: this.workerControls,
+      agentControls: this.agentControls,
       events: this.events,
     };
     const facadeDeps = {
       ...deps,
       paths: this.paths,
-      resolveModel: (owner: "router" | "worker", profile?: string) =>
+      resolveModel: (owner: "router" | "agent", profile?: string) =>
         this.settings.resolve(owner, profile),
       resolveSelection: (selection: { providerId: string; model: string }) =>
         this.settings.resolveSelection(selection),
       resolveRun: (session: { owner: string }) => this.resolveRun(session),
       routerSystemPrompt: () => this.routerPrompt(),
       redact: (message: string) => this.settings.redact(message),
-      workerBudget: config.worker,
+      agentBudget: config.agent,
       mcp: this.mcp,
       hooks: this.hooks,
       onWake: () => this.requestPump(),
     };
     // Shell runner keeps every Pizza facade in this process. Session runner
-    // moves Worker facades into bwrap; Router and Watchdog stay in-process.
+    // moves Agent facades into bwrap; Router and Watchdog stay in-process.
     if (this.backend instanceof InProcessBackend) {
       this.backend.bindFacadeDeps(facadeDeps);
     } else if (this.backend instanceof BwrapBackend) {
@@ -333,10 +334,10 @@ export class App {
       () => this.routerPrompt(),
       this.delivery,
     );
-    this.workerLoop = new WorkerLoop(
+    this.agentLoop = new AgentLoop(
       this.store,
       this.sessions,
-      this.workerControls,
+      this.agentControls,
       this.events,
       config.instance.max_active_tasks,
       this.paths,
@@ -393,9 +394,9 @@ export class App {
     ensureDataDirs(this.paths.root);
     this.lock.acquire();
 
-    const migrated = this.migrateLegacyWorkerTools();
+    const migrated = this.migrateLegacyAgentTools();
     if (migrated > 0)
-      console.log(`[recover] migrated ${migrated} legacy worker definitions`);
+      console.log(`[recover] migrated ${migrated} legacy agent definitions`);
 
     for (const task of this.store.tasks.listOpen()) {
       for (const child of this.store.tasks.listChildren(task.id)) {
@@ -486,7 +487,7 @@ export class App {
     this.wakeTimer.unref();
   }
 
-  private submitToWorker(text: string, definition: string): IngressResult {
+  private submitToAgent(text: string, definition: string): IngressResult {
     return this.store.transaction(() => {
       const result = this.console.submit({ text });
       const trigger = result.trigger.id;
@@ -511,7 +512,7 @@ export class App {
     stopTaskId?: string;
   }): IngressResult {
     const result = input.definition
-      ? this.submitToWorker(input.text, input.definition)
+      ? this.submitToAgent(input.text, input.definition)
       : this.console.submit(input);
     if (input.steer) {
       for (const taskId of routeTargetIds(result.decision))
@@ -550,7 +551,7 @@ export class App {
    * plus task verbs (exec/start/stop/submit_result) that no longer exist.
    * Rewrite them once so editing a definition never silently drops its tools.
    */
-  private migrateLegacyWorkerTools(): number {
+  private migrateLegacyAgentTools(): number {
     const RENAME: Record<string, string> = {
       read: "_read",
       write: "_write",
@@ -599,13 +600,13 @@ export class App {
     if (session.owner === "watchdog")
       return { systemPrompt: buildWatchdogSystemPrompt(), selection: null };
     const task = this.store.tasks.get(session.owner);
-    if (!task) throw new Error(`Worker session ${session.owner} has no task`);
+    if (!task) throw new Error(`Agent session ${session.owner} has no task`);
     return {
-      systemPrompt: buildWorkerPrompt(
+      systemPrompt: buildAgentPrompt(
         task.definition.systemPrompt,
         task.definition.skills,
         readProjectContext(task.workspacePath),
-        workerCapabilities(this.store, task.definition, this.mcp.labels()),
+        agentCapabilities(this.store, task.definition, this.mcp.labels()),
       ),
       selection: task.definition.modelSelection ?? null,
     };
@@ -730,7 +731,7 @@ export class App {
     try {
       const completed = this.runner.poll();
       for (const opId of completed) {
-        this.workerLoop.notifyOperationComplete(opId);
+        this.agentLoop.notifyOperationComplete(opId);
         this.events.emit({
           scope: this.store.operations.get(opId)?.taskId ?? "system",
           kind: "operation",
@@ -743,7 +744,7 @@ export class App {
       const scheduled = canRun ? this.scheduler.tick() : 0;
       const progress = await Promise.allSettled([
         canRun ? this.routerLoop.tick() : Promise.resolve(false),
-        canRun ? this.workerLoop.tickAll() : Promise.resolve(0),
+        canRun ? this.agentLoop.tickAll() : Promise.resolve(0),
         canRun ? this.watchdogLoop.tick() : Promise.resolve(false),
         this.delivery.flushPending(),
       ]);

@@ -51,7 +51,7 @@ export function formatEarlierInputs(
   return kept.reverse().join("\n");
 }
 
-/** Shape a stored trigger into the recap entry the worker loop builds. */
+/** Shape a stored trigger into the recap entry the agent loop builds. */
 export function earlierInputFromTrigger(
   trigger: Trigger,
   text: string,

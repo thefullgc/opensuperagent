@@ -1,10 +1,10 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { subtaskCommand } from "../src/worker/subtask-command.js";
+import { subtaskCommand } from "../src/agent/subtask-command.js";
 import { temporaryApp } from "./helpers/harness.js";
 
 describe("Agent delegation", () => {
-  it("lets a parent Worker spawn subtasks via _subtask, inherits observer thread, routes child results to parent, and cascades cancellation", async () => {
+  it("lets a parent Agent spawn subtasks via _subtask, inherits observer thread, routes child results to parent, and cascades cancellation", async () => {
     const h = temporaryApp();
     try {
       const origin = h.app.submitConsole({
@@ -84,7 +84,7 @@ describe("Agent delegation", () => {
       ]);
 
       // Parent cannot prematurely mark itself completed while children are open.
-      const premature = h.app.workerControls.submitResult({
+      const premature = h.app.agentControls.submitResult({
         taskId: parentId,
         sessionId: parentSes.id,
         runId: "run-parent-1",
@@ -104,7 +104,7 @@ describe("Agent delegation", () => {
       h.app.store.inbox.markDone(
         h.app.store.inbox.listPending(child1Id).map((i) => i.id),
       );
-      const child1Done = h.app.workerControls.submitResult({
+      const child1Done = h.app.agentControls.submitResult({
         taskId: child1Id,
         sessionId: child1Ses.id,
         runId: "run-c1",
@@ -166,8 +166,8 @@ it("reports a failed delegation once and leaves the next decision to the agent",
       runId: "r1", toolCallId: "end", outcome: "failed" as const,
       notice: "No fixture available", summary: "Missing data",
     };
-    app.workerControls.submitResult(failure);
-    app.workerControls.submitResult(failure);
+    app.agentControls.submitResult(failure);
+    app.agentControls.submitResult(failure);
     assert.equal(store.tasks.get(lead)?.status, "pending");
     assert.equal(store.tasks.listChildren(lead).length, 1);
     const reports = store.inbox.listPending(lead);

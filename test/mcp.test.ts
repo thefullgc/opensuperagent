@@ -4,7 +4,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { mcpCommand } from "../src/worker/mcp-command.js";
+import { mcpCommand } from "../src/agent/mcp-command.js";
 import { PolicyDeniedError } from "../src/runtime/hooks.js";
 import { temporaryApp, httpServer, jsonBody, eventually } from "./helpers/harness.js";
 
@@ -51,7 +51,7 @@ rl.on("line", (line) => {
 `;
 
 describe("Phase 2 native MCP integration", () => {
-  it("connects to stdio MCP servers, enforces allowedTools and Worker scope, honors PolicyGate, and supports idempotent _mcp CLI calls", async () => {
+  it("connects to stdio MCP servers, enforces allowedTools and Agent scope, honors PolicyGate, and supports idempotent _mcp CLI calls", async () => {
     const h = temporaryApp();
     await h.api.start();
     try {
@@ -94,7 +94,7 @@ describe("Phase 2 native MCP integration", () => {
         "allowedTools must filter out secret_admin",
       );
 
-      // Worker CLI `_mcp` command execution + idempotency
+      // Agent CLI `_mcp` command execution + idempotency
       const session = h.app.sessions.ensureSession("task_mcp_test");
       const cmd = mcpCommand({
         mcp: h.app.mcp,
@@ -140,7 +140,7 @@ describe("Phase 2 native MCP integration", () => {
         /allowlist/,
       );
 
-      // Server outside Worker's allowedServerIds is rejected.
+      // Server outside Agent's allowedServerIds is rejected.
       await assert.rejects(
         () =>
           h.app.mcp.callTool({
@@ -271,27 +271,27 @@ it("assigns app access explicitly, rolls back invalid edits and revokes dormant 
   await h.api.start();
   try {
     const catalog = h.app.store.catalog;
-    const [worker] = catalog.listActiveDefinitions();
-    assert.ok(worker);
+    const [agent] = catalog.listActiveDefinitions();
+    assert.ok(agent);
     const url = h.api.url + "/api/mcp/servers/fixture";
-    const save = (workerIds?: string[]) => fetch(url, {
+    const save = (agentIds?: string[]) => fetch(url, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name: "Example", transport: "http", url: "https://example.com/mcp", workerIds }),
+      body: JSON.stringify({ name: "Example", transport: "http", url: "https://example.com/mcp", agentIds }),
     });
-    const assigned = () => catalog.getDefinition(worker.id)?.mcpServers?.includes("fixture");
-    assert.equal((await save([worker.id])).status, 200);
+    const assigned = () => catalog.getDefinition(agent.id)?.mcpServers?.includes("fixture");
+    assert.equal((await save([agent.id])).status, 200);
     assert.equal((await save()).status, 200);
     assert.equal(assigned(), true);
     assert.equal((await save(["missing"])).status, 400);
     assert.equal(assigned(), true);
     assert.equal((await save([])).status, 200);
     assert.equal(assigned(), false);
-    assert.equal((await save([worker.id])).status, 200);
-    catalog.setActive(worker.id, false);
+    assert.equal((await save([agent.id])).status, 200);
+    catalog.setActive(agent.id, false);
     assert.equal((await fetch(url, { method: "DELETE" })).status, 200);
     assert.equal(assigned(), false);
-    assert.equal(catalog.listActiveDefinitions().some(d => d.id === worker.id), false);
+    assert.equal(catalog.listActiveDefinitions().some(d => d.id === agent.id), false);
   } finally {
     await h.close();
   }
@@ -312,7 +312,7 @@ it("preserves masked app tokens only at the original endpoint", async () => {
   }
 });
 
-it("runs a Worker with an API-mounted skill and app through the native Pizza CLI", async () => {
+it("runs an Agent with an API-mounted skill and app through the native Pizza CLI", async () => {
   let round = 0;
   const cli = (command: string) => ({ name: "cli", args: { command } });
   const h = await pizzaHarness(() => {
@@ -367,16 +367,16 @@ it("applies reverse skill assignments, protects snapshots, and revokes live app 
     method:body?"PUT":"DELETE",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)
   });
   const def=store.catalog.getDefinition("docs")!;
-  const skill={description:"Notes: weekly",body:"Original content",workerIds:["docs"]};
+  const skill={description:"Notes: weekly",body:"Original content",agentIds:["docs"]};
   assert.equal((await change("skills/notes",skill)).status,200);
-  const worker=store.catalog.getDefinition("docs")!;
-  assert.ok(worker.skills.includes("notes"));
-  assert.equal((await change("skills/notes",{...skill,workerIds:["invalid"]})).status,400);
+  const agent=store.catalog.getDefinition("docs")!;
+  assert.ok(agent.skills.includes("notes"));
+  assert.equal((await change("skills/notes",{...skill,agentIds:["invalid"]})).status,400);
   assert.ok(store.catalog.getDefinition("docs")!.skills.includes("notes"));
-  assert.equal((await change("definitions/docs",{...worker,mcpServers:["missing"]})).status,400);
-  assert.equal((await change("definitions/docs",{...worker,skills:["missing"]})).status,400);
+  assert.equal((await change("definitions/docs",{...agent,mcpServers:["missing"]})).status,400);
+  assert.equal((await change("definitions/docs",{...agent,skills:["missing"]})).status,400);
   settings.saveMcpServer({id:"notes",name:"Notes",transport:"http",url:"https://example.com/mcp"});
-  assert.equal((await change("definitions/docs",{...worker,mcpServers:["notes"]})).status,200);
+  assert.equal((await change("definitions/docs",{...agent,mcpServers:["notes"]})).status,200);
   const task=h.app.submitConsole({text:"Read notes",definition:"docs"}).decision;
   assert.ok(task?.kind==="tasks");
   const taskId=task.taskIds[0]!;

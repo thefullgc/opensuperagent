@@ -21,7 +21,7 @@ interface ManagedServer {
 }
 
 /**
- * Manages configured MCP server connections, tool discovery, per-Worker
+ * Manages configured MCP server connections, tool discovery, per-Agent
  * access isolation, allowlist filtering, and PolicyGate / AuditSink hooks.
  */
 export class McpManager {
@@ -127,7 +127,7 @@ export class McpManager {
     return entry;
   }
 
-  async listToolsForWorker(
+  async listToolsForAgent(
     allowedServerIds: readonly string[],
     filterServerId?: string,
     signal?: AbortSignal,
@@ -139,7 +139,7 @@ export class McpManager {
       : [...allowedServerIds];
     if (filterServerId && ids.length === 0) {
       throw new Error(
-        `MCP server "${filterServerId}" is not permitted for this Worker`,
+        `MCP server "${filterServerId}" is not permitted for this Agent`,
       );
     }
     const results: {
@@ -191,7 +191,7 @@ export class McpManager {
   }): Promise<McpCallResult> {
     if (!input.allowedServerIds.includes(input.serverId)) {
       throw new Error(
-        `MCP server "${input.serverId}" is not permitted for this Worker`,
+        `MCP server "${input.serverId}" is not permitted for this Agent`,
       );
     }
     const entry = await this.ensureReady(input.serverId, input.signal);

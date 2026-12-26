@@ -25,7 +25,7 @@ it("Pizza rejects malformed submissions before side effects and accepts a valid 
   });
   try {
     const id = h.task();
-    await h.app.workerLoop.tick(id);
+    await h.app.agentLoop.tick(id);
     assert.deepEqual(h.app.store.tasks.get(id)?.result, valid);
     const results = h.app.events
       .list(id)
@@ -64,7 +64,7 @@ it("dispatches _submit_result help and flags through CLI without granting ordina
     const base = h.app.store.catalog.getDefinition("coding")!;
     h.app.store.catalog.upsertDefinition({ ...base, id: "result-only", tools: [], cli: { allowShell: false } });
     const id = h.task("result-only");
-    await h.app.workerLoop.tick(id);
+    await h.app.agentLoop.tick(id);
     assert.deepEqual(h.requests[0].tools.map((tool: any) => tool.function.name), ["cli"]);
     assert.equal(h.app.store.tasks.get(id)!.status, "completed");
     assert.deepEqual(h.app.store.tasks.get(id)!.result?.artifacts, ["report.txt", "other file.txt"]);
@@ -90,7 +90,7 @@ it("treats result JSON as literal data and rejects attempts to supply a differen
     const { existsSync } = await import("node:fs");
     const { join } = await import("node:path");
     const id = h.task();
-    await h.app.workerLoop.tick(id);
+    await h.app.agentLoop.tick(id);
     assert.deepEqual(h.app.store.tasks.get(id)!.result, valid);
     assert.equal(existsSync(join(h.app.paths.workspace(id), "forbidden.txt")), false);
     assert.equal(h.app.store.db.prepare("SELECT COUNT(*) n FROM tool_actions WHERE tool='submit_result'").get()!.n, 1);
@@ -106,7 +106,7 @@ it("stops queued workspace mutations after _submit_result completes the Task", a
     const { existsSync } = await import("node:fs");
     const { join } = await import("node:path");
     const id = h.task();
-    await h.app.workerLoop.tick(id);
+    await h.app.agentLoop.tick(id);
     assert.equal(h.app.store.tasks.get(id)!.status, "completed");
     assert.equal(existsSync(join(h.app.paths.workspace(id), "after-completion.txt")), false);
     assert.equal(h.requests.length, 1);
@@ -121,12 +121,12 @@ it("ends the Run after needs_input and accepts completion through _submit_result
   }, `result-${round}`)] }));
   try {
     const id = h.task();
-    await h.app.workerLoop.tick(id);
+    await h.app.agentLoop.tick(id);
     assert.equal(h.requests.length, 1);
     assert.equal(h.app.store.tasks.get(id)!.status, "waiting");
     assert.equal(h.app.store.runs.listIncomplete().length, 0);
     h.app.submitConsole({ taskId: id, text: "Here is the requested input; continue" });
-    await h.app.workerLoop.tick(id);
+    await h.app.agentLoop.tick(id);
     assert.equal(h.requests.length, 2);
     assert.equal(h.app.store.tasks.get(id)!.status, "completed");
     assert.equal(h.app.store.runs.listIncomplete().length, 0);

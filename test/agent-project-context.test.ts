@@ -6,7 +6,7 @@ import { join } from "node:path";
 import {
   PROJECT_CONTEXT_LIMITS,
   readProjectContext,
-} from "../src/worker/project-context.js";
+} from "../src/agent/project-context.js";
 
 function workspace(t: { after: (fn: () => void) => void }): string {
   const dir = mkdtempSync(join(tmpdir(), "osa-project-context-"));
@@ -14,7 +14,7 @@ function workspace(t: { after: (fn: () => void) => void }): string {
   return dir;
 }
 
-describe("worker project context", () => {
+describe("agent project context", () => {
   it("returns nothing when the workspace has no PROJECT.md", (t) => {
     assert.equal(readProjectContext(workspace(t)), null);
   });

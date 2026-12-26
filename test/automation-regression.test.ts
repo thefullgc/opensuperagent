@@ -33,12 +33,12 @@ it("runs a pinned role without router re-selection and retains console history",
     }
     const [run] = store.schedules.history("daily");
     assert.equal(run?.status, "completed");
-    assert.equal(run?.worker, "qa");
+    assert.equal(run?.agent, "qa");
     assert.equal(run?.delivery, "sent");
     assert.equal(run?.notification, "sent");
     assert.deepEqual(notifications, ["fixture-room"]);
     assert.equal(store.schedules.hasOpenRun("daily"), false);
-    store.schedules.upsert({ id: "bad", objective: "missing worker", cron: "* * * * *", definition: "missing" });
+    store.schedules.upsert({ id: "bad", objective: "missing agent", cron: "* * * * *", definition: "missing" });
     app.scheduler.triggerNow("bad");
     assert.equal(store.schedules.history("bad")[0]?.status, "failed");
     assert.equal(store.inbox.listPending("router").length, 0);
@@ -97,9 +97,9 @@ it("accepts split SSE replies without EOF and reconnects expired sessions withou
 });
 
 it("routes a clarification to the lead and resumes the child once", async () => {
-  const { subtaskCommand } = await import("../src/worker/subtask-command.js");
+  const { subtaskCommand } = await import("../src/agent/subtask-command.js");
   const h = temporaryApp();
-  const { store, routerTools, workerControls } = h.app;
+  const { store, routerTools, agentControls } = h.app;
   try {
     const trigger = h.app.submitConsole({ text: "investigate" }).trigger;
     const params = { sessionId: "s", runId: "r", triggerIds: [trigger.id], definition: "coding", objective: "investigate" };
@@ -107,7 +107,7 @@ it("routes a clarification to the lead and resumes the child once", async () => 
     const child = routerTools.startTask({ ...params, parentTaskId: parent, toolCallId: "child" }).taskId;
     for (const id of [parent, child]) store.inbox.markDone(store.inbox.listPending(id).map((i) => i.id));
     store.tasks.transition(parent, "pending", "waiting");
-    workerControls.submitResult({ ...params, taskId: child, toolCallId: "ask", outcome: "needs_input",
+    agentControls.submitResult({ ...params, taskId: child, toolCallId: "ask", outcome: "needs_input",
       notice: "Which branch?", summary: "Select a branch" });
     assert.equal(store.tasks.get(parent)?.status, "pending");
     assert.equal(store.inbox.listPending(parent).length, 1);

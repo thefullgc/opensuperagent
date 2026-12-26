@@ -1,4 +1,4 @@
-// Connection templates only. Credentials and worker grants belong to each saved connection.
+// Connection templates only. Credentials and agent grants belong to each saved connection.
 export interface AppTemplate {
   id: string;
   name: string;

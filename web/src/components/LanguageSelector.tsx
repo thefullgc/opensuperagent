@@ -1,3 +1,4 @@
+import { Select } from "@/components/ui/select";
 import {
   t as tr,
   useLanguagePreference,
@@ -7,18 +8,20 @@ export function LanguageSelector() {
   const { preference, setPreference } = useLanguagePreference();
   return (
     <label className="language-selector">
-      <span>{tr("lang.label")}</span>
-      <select
+      <span>
+        <b>{tr("lang.label")}</b>
+        <small>{tr("ui.local")}</small>
+      </span>
+      <Select
         aria-label={tr("lang.label")}
         value={preference}
-        onChange={(event) =>
-          setPreference(event.target.value as LanguagePreference)
-        }
-      >
-        <option value="auto">{tr("lang.auto")}</option>
-        <option value="zh">中文</option>
-        <option value="en">English</option>
-      </select>
+        onValueChange={(next) => setPreference(next as LanguagePreference)}
+        options={[
+          { value: "auto", label: tr("lang.auto") },
+          { value: "zh", label: "中文" },
+          { value: "en", label: "English" },
+        ]}
+      />
     </label>
   );
 }

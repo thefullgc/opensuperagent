@@ -1,10 +1,10 @@
 /** English translations for Chinese text that arrives at runtime
- * (worker and skill descriptions, provider presets, API payloads). */
+ * (agent and skill descriptions, provider presets, API payloads). */
 export const enData: Record<string, string> = {
   "跨角色协作：根据任务目标和实际进展决定分工、调整计划并汇总交付。": "Coordinate specialists, adapt to new evidence and deliver a consolidated result.",
   "Git worktree 分支约定、提交信息与 PR 准备步骤。": "Git worktree conventions, commit messages and pull request preparation.",
   "先复现失败测试，再最小改动修复，最后确认全绿。": "Reproduce a failing test, apply the smallest fix and verify the result.",
-  "分流与澄清：快速判断请求类型，必要时提问或建议交给 coding/research。": "Triage requests, clarify essential unknowns and recommend the right Worker.",
+  "分流与澄清：快速判断请求类型，必要时提问或建议交给 coding/research。": "Triage requests, clarify essential unknowns and recommend the right agent.",
   "前端开发：实现页面、交互、响应式布局和中英文界面。": "Frontend development: pages, interactions, responsive layouts and localized interfaces.",
   "变更审查：检查代码与设计缺陷，给出有证据的审查意见。": "Change review: inspect code and design defects with evidence-backed findings.",
   "变更审查：识别行为回退、边界缺陷和缺失的验证证据。": "Change review: behavioral regressions, boundary defects and missing verification evidence.",
@@ -20,6 +20,14 @@ export const enData: Record<string, string> = {
   "数据质量分析：缺失、重复、字段类型与可复核的统计结果。": "Data quality: missing values, duplicates, field types and reproducible statistics.",
   "文档编写：维护使用指南、配置说明、接口文档和变更说明。": "Documentation: user guides, setup instructions, API docs and release notes.",
   "界面实现与无障碍检查：键盘操作、语义、响应式与状态反馈。": "Frontend implementation and accessibility: keyboard, semantics, responsive layout and feedback.",
+  "自定义 (OpenAI 协议)": "Custom (OpenAI)",
+  "自定义 (Anthropic 协议)": "Custom (Anthropic)",
+  "Moonshot 月之暗面(国内)": "Moonshot (China)",
+  "Moonshot AI(国际)": "Moonshot AI (Global)",
+  "智谱 z.ai": "Z.ai",
+  "MiniMax(国内)": "MiniMax (China)",
+  "MiniMax(国际)": "MiniMax (Global)",
+  "Ollama(本地)": "Ollama (Local)",
   "自定义 / OpenAI Compatible": "Custom / OpenAI Compatible",
   "证据调研：区分事实与推断，保留来源和可追溯的结论。": "Evidence-based research: distinguish facts and inference with traceable sources.",
   "读取和修改代码、定位缺陷、执行测试并生成修复。": "Read and change code, diagnose defects, run tests and implement fixes.",

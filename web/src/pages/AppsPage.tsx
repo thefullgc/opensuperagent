@@ -1,3 +1,4 @@
+import { useConfirm } from "@/components/ui/form-context";
 import { invalidateSettings } from "../lib/modelref";
 import { useEffect, useState } from "react";
 import {
@@ -24,13 +25,14 @@ export function AppsPage({
   data,
   notify,
   onChanged,
-  onWorker,
+  onAgent,
 }: {
   data: Overview;
   notify: (message: string, error?: boolean) => void;
   onChanged: () => void;
-  onWorker: (id: string) => void;
+  onAgent: (id: string) => void;
 }) {
+  const ask = useConfirm();
   useLocale();
   const [services, setServices] = useState<Services>();
   const [error, setError] = useState("");
@@ -71,19 +73,19 @@ export function AppsPage({
         : server?.transport === "http"
           ? server.url
           : server?.command;
-      const workers = server
+      const agents = server
         ? data.definitions.filter((d) => d.mcpServers?.includes(server.id))
         : [];
       const live = services?.status.find((s) => s.id === server?.id);
-      return { entry, name, description, workers, live };
+      return { entry, name, description, agents, live };
     })
-    .filter(({ entry, name, description, workers, live }) =>
+    .filter(({ entry, name, description, agents, live }) =>
       [
         name,
         entry.template?.name,
         entry.server?.id,
         description,
-        ...workers.map((w) => w.id),
+        ...agents.map((w) => w.id),
         ...(live?.tools.map((t) => t.name) ?? []),
       ]
         .join(" ")
@@ -114,7 +116,14 @@ export function AppsPage({
     }
   }
   async function remove(server: McpServerInfo) {
-    if (!confirm(tr("apps.remove", { v0: server.name }))) return;
+    if (
+      !(await ask({
+        message: tr("apps.remove", { v0: server.name }),
+        action: tr("ui.remove"),
+        danger: true,
+      }))
+    )
+      return;
     setBusy(server.id);
     try {
       setServices(await api.deleteMcpServer(server.id));
@@ -180,7 +189,7 @@ export function AppsPage({
           ) : rows.length === 0 ? (
             <EmptyState title={query ? tr("apps.noMatch") : tr("apps.empty")} />
           ) : (
-            rows.map(({ entry, name, description, workers, live }) => {
+            rows.map(({ entry, name, description, agents, live }) => {
               const { template, server } = entry;
               const state = server?.enabled
                 ? (live?.state ?? "idle")
@@ -229,13 +238,13 @@ export function AppsPage({
                       <>
                         <div className="skill-references">
                           <small>
-                            {workers.length
-                              ? tr("extensions.boundWorkers")
+                            {agents.length
+                              ? tr("extensions.boundAgents")
                               : tr("apps.unassigned")}
                           </small>
                           <div>
-                            {workers.map((w) => (
-                              <button key={w.id} onClick={() => onWorker(w.id)}>
+                            {agents.map((w) => (
+                              <button key={w.id} onClick={() => onAgent(w.id)}>
                                 <RobotIcon />
                                 {w.id}
                               </button>

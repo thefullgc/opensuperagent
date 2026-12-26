@@ -26,7 +26,7 @@ export function recordedRoutes(
   const taskById = new Map(tasks.map((task) => [task.id, task]));
   const targets = new Map<
     string,
-    { workerId: string; taskIds: string[]; tools: string[] }
+    { agentId: string; taskIds: string[]; tools: string[] }
   >();
   let reply = false;
   let missingTarget = false;
@@ -65,15 +65,15 @@ export function recordedRoutes(
         missingTarget = true;
         continue;
       }
-      const workerId = task.definition.id;
-      const target = targets.get(workerId) ?? {
-        workerId,
+      const agentId = task.definition.id;
+      const target = targets.get(agentId) ?? {
+        agentId,
         taskIds: [],
         tools: [],
       };
       if (!target.taskIds.includes(id)) target.taskIds.push(id);
       if (!target.tools.includes(action.tool)) target.tools.push(action.tool);
-      targets.set(workerId, target);
+      targets.set(agentId, target);
       if (action.tool === "stop_task") hasStop = true;
       else hasDispatch = true;
     }

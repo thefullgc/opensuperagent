@@ -110,7 +110,7 @@ export class ScheduleRepo {
 
   history(id: string) {
     return this.db.prepare(`SELECT r.trigger_id AS triggerId, r.manual, r.fired_at AS firedAt,
-      t.id AS taskId, t.objective, json_extract(t.definition,'$.id') AS worker,
+      t.id AS taskId, t.objective, json_extract(t.definition,'$.id') AS agent,
       COALESCE(t.status, CASE WHEN r.error IS NOT NULL THEN 'failed'
         WHEN d.status IS NOT NULL THEN 'replied' ELSE 'pending' END) AS status,
       COALESCE(r.error, d.content) AS notice, d.status AS delivery,

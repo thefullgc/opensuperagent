@@ -5,10 +5,11 @@ import type {
   Task,
   TaskResult,
   TaskStatus,
-  WorkerDefinitionSpec,
+  AgentDefinitionSpec,
 } from "../../types.js";
 import type { ThreadRepo } from "./threads.js";
 import { newId, nowIso } from "../../ids.js";
+import { normalizeAgentDefinition, readAgentDefinition } from "../../agent/definition.js";
 
 interface TaskRow {
   id: string;
@@ -32,7 +33,7 @@ function mapTask(r: TaskRow): Task {
     id: r.id,
     ownerId: r.owner_id,
     objective: r.objective,
-    definition: JSON.parse(r.definition) as WorkerDefinitionSpec,
+    definition: readAgentDefinition(r.definition),
     originTriggerId: r.origin_trigger_id,
     workspacePath: r.workspace_path,
     branch: r.branch,
@@ -66,7 +67,7 @@ export class TaskRepo {
   insert(input: {
     ownerId: string;
     objective: string;
-    definition: WorkerDefinitionSpec;
+    definition: AgentDefinitionSpec;
     originTriggerId: string;
     workspacePath: string;
     branch?: string | null;
@@ -78,6 +79,7 @@ export class TaskRepo {
     const id = newId("task");
     const now = nowIso();
     const status = input.status ?? "pending";
+    const definition = normalizeAgentDefinition(input.definition);
     this.db
       .prepare(
         `INSERT INTO tasks
@@ -88,7 +90,7 @@ export class TaskRepo {
         id,
         input.ownerId,
         input.objective,
-        JSON.stringify(input.definition),
+        JSON.stringify(definition),
         input.originTriggerId,
         input.workspacePath,
         input.branch ?? null,
@@ -103,7 +105,7 @@ export class TaskRepo {
       id,
       ownerId: input.ownerId,
       objective: input.objective,
-      definition: input.definition,
+      definition,
       originTriggerId: input.originTriggerId,
       workspacePath: input.workspacePath,
       branch: input.branch ?? null,

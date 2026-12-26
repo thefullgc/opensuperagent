@@ -12,7 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HttpError } from "../src/channels/http.js";
-import { readProjectContext } from "../src/worker/project-context.js";
+import { readProjectContext } from "../src/agent/project-context.js";
 import { temporaryApp, delay } from "./helpers/harness.js";
 
 function initTempGitRepo(): string {
@@ -285,7 +285,7 @@ describe("Phase 1 production readiness", () => {
       });
       h.app.settings.saveRouting({
         router: { providerId: "priced", model: "m1" },
-        worker: { providerId: "priced", model: "m1" },
+        agent: { providerId: "priced", model: "m1" },
         profiles: {},
       });
 

@@ -148,7 +148,7 @@ if (process.env.OPENSUPERAGENT_BWRAP_INTEGRATION === "1") {
     }
   });
 
-  it("runs a worker prompt in a session child and tears the cgroup down", { timeout: 120_000 }, async () => {
+  it("runs an agent prompt in a session child and tears the cgroup down", { timeout: 120_000 }, async () => {
     assert.equal(process.platform, "linux");
     const root = mkdtempSync(join(tmpdir(), "osa-bwrap-session-"));
     const workspace = join(root, "work");
@@ -196,7 +196,7 @@ if (process.env.OPENSUPERAGENT_BWRAP_INTEGRATION === "1") {
             id: taskId,
             workspacePath: workspace,
             definition: {
-              id: "worker",
+              id: "agent",
               description: "session",
               systemPrompt: "Reply with the single word done.",
               model: "stub-model",
@@ -218,7 +218,7 @@ if (process.env.OPENSUPERAGENT_BWRAP_INTEGRATION === "1") {
       },
       paths: new DataPaths(root),
       routerTools: {},
-      workerControls: { submitResult() { return { ok: false, reason: "not used" }; } },
+      agentControls: { submitResult() { return { ok: false, reason: "not used" }; } },
       events: { emit() { return { id: "evt", scope: taskId, kind: "x", summary: "", payload: null, createdAt: "" }; } },
       resolveModel: () => ({
         provider: "stub",
@@ -226,7 +226,7 @@ if (process.env.OPENSUPERAGENT_BWRAP_INTEGRATION === "1") {
         baseUrl: `http://127.0.0.1:${address.port}/v1`,
         apiKey: secret,
         routerModel: "stub-model",
-        workerModel: "stub-model",
+        agentModel: "stub-model",
         maxTokens: 64,
       }),
       redact: (message: string) => message.split(secret).join("[REDACTED]"),

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { mcpCommand } from "../../../worker/mcp-command.js";
+import { mcpCommand } from "../../../agent/mcp-command.js";
 import { type ChildProcess } from "node:child_process";
 import {
   chmodSync,
@@ -13,7 +13,7 @@ import { connect, createServer, type Server, type Socket } from "node:net";
 import { dirname, join, sep } from "node:path";
 import type { SessionRow } from "../../../types.js";
 import type { SessionFacadeHandle } from "../../../session/manager.js";
-import { validateWorkerTools } from "../../../worker/definition.js";
+import { validateAgentTools } from "../../../agent/definition.js";
 import type { InProcessFacadeDeps } from "../inprocess.js";
 import { ModelProxy } from "../egress.js";
 import {
@@ -73,7 +73,7 @@ interface FinishWaiter {
 }
 
 /**
- * Host end of one Worker socket. The child speaks first with `hello`.
+ * Host end of one Agent socket. The child speaks first with `hello`.
  * After `session.abort`, task-state methods for that runId are rejected.
  */
 export class SessionServer {
@@ -237,7 +237,7 @@ export class SessionServer {
     }
     switch (method) {
       case "router.tool":
-        throw new ProtocolError(RpcCode.invalidRequest, "worker must not call router.tool");
+        throw new ProtocolError(RpcCode.invalidRequest, "agent must not call router.tool");
       case "task.app": {
         const parsed = appRequest.safeParse(params);
         if (!parsed.success || !this.hooks.appTool)
@@ -305,7 +305,7 @@ export class SessionServer {
   }
 }
 
-export interface WorkerSessionOptions {
+export interface AgentSessionOptions {
   session: SessionRow;
   cwd?: string;
   systemPrompt?: string;
@@ -323,10 +323,10 @@ export interface WorkerSessionOptions {
 }
 
 /**
- * One long-lived bwrap child for a Worker. Router and Watchdog never construct
+ * One long-lived bwrap child for an Agent. Router and Watchdog never construct
  * this. A failed hello throws SandboxStartError and does not open an in-process facade.
  */
-export class WorkerSession {
+export class AgentSession {
   readonly handle: SessionFacadeHandle;
   private server?: SessionServer;
   private modelServer?: Server;
@@ -343,7 +343,7 @@ export class WorkerSession {
   private shellOverflow = false;
   private killedByHost = false;
 
-  constructor(private readonly options: WorkerSessionOptions) {
+  constructor(private readonly options: AgentSessionOptions) {
     this.handle = {
       session: options.session,
       tagging: null,
@@ -390,7 +390,7 @@ export class WorkerSession {
           sessionId:session.id,runId:()=>runId,allowedServerIds:task.definition.mcpServers??[]})
           .execute(toolCallId,params,signal);
       },
-      submitResult: (params) => this.options.deps.workerControls.submitResult(params),
+      submitResult: (params) => this.options.deps.agentControls.submitResult(params),
       emitJournal: (params) => this.emitJournal(params),
       onFatal: (reason) => {
         console.error(`[backend] task=${this.taskId} reason=${reason}`);
@@ -449,7 +449,7 @@ export class WorkerSession {
     const redact = (message: string) => deps.redact?.(message) ?? message;
     try {
       if (!this.started || !this.alive()) await this.start();
-      const cfg = deps.resolveModel("worker", this.options.modelName);
+      const cfg = deps.resolveModel("agent", this.options.modelName);
       this.options.proxy.register({
         id: cfg.provider,
         protocol: cfg.protocol ?? "openai-compatible",
@@ -460,7 +460,7 @@ export class WorkerSession {
         provider: cfg.provider,
         protocol: cfg.protocol,
         baseUrl: this.options.proxy.guestBaseUrl(cfg.provider),
-        model: cfg.workerModel,
+        model: cfg.agentModel,
         maxTokens: cfg.maxTokens,
         apiKey: cfg.apiKey,
       });
@@ -475,7 +475,7 @@ export class WorkerSession {
         payload: {
           runId: active.id,
           model: this.options.modelName,
-          resolvedModel: { provider: cfg.provider, id: cfg.workerModel },
+          resolvedModel: { provider: cfg.provider, id: cfg.agentModel },
         },
       });
       const finished = this.server!.expectFinish(active.id);
@@ -580,8 +580,8 @@ export class WorkerSession {
   private writeSpec(): string {
     const { deps, session } = this.options;
     const task = deps.store.tasks.get(session.owner);
-    if (!task) throw new Error(`Worker session ${session.owner} has no task`);
-    validateWorkerTools(task.definition);
+    if (!task) throw new Error(`Agent session ${session.owner} has no task`);
+    validateAgentTools(task.definition);
     const workspaceHost = this.options.cwd ?? task.workspacePath;
     let workspace: string;
     try {

@@ -45,13 +45,13 @@ function fileCommandPath(cwd: string, path: string, read: boolean): string {
 }
 
 /** Check the SDK's parsed arguments immediately before native CLI execution. */
-export function workerCliGuard(cwd: string, skills: Skill[], allowShell: boolean) {
+export function agentCliGuard(cwd: string, skills: Skill[], allowShell: boolean) {
   const workspace = realpathSync.native(cwd);
   const snapshots = skills.map((skill) => realpathSync.native(skill.baseDir));
 
   return (input: string, command?: ToolCallCommand): void => {
     if (!allowShell && !/^_[a-z_]+(?=\s|$)/i.test(input.trimStart()))
-      throw new Error("Shell commands are not permitted by this Worker");
+      throw new Error("Shell commands are not permitted by this Agent");
     if (command?.source !== "builtin" || command.params === undefined) return;
 
     if (command.name === "_read" || command.name === "_write" || command.name === "_edit") {

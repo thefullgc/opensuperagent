@@ -224,7 +224,7 @@ export class Scheduler {
 
 function formatScheduleObjective(spec: ScheduleSpec): string {
   const hints: string[] = [];
-  if (spec.definition) hints.push(`worker=${spec.definition}`);
+  if (spec.definition) hints.push(`agent=${spec.definition}`);
   if (spec.repoId) hints.push(`repo=${spec.repoId}`);
   return hints.length
     ? `[schedule:${spec.id} ${hints.join(" ")}] ${spec.objective}`

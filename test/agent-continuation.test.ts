@@ -70,7 +70,7 @@ it("records foreground and background launch failures without crashing or leavin
   }
 });
 
-it("wakes the Worker exactly once when supervision runs before a background completion is pumped", async () => {
+it("wakes the Agent exactly once when supervision runs before a background completion is pumped", async () => {
   const prompts: string[] = [];
   const h = temporaryApp((factory) => async (input) => {
     const handle = await factory(input);
@@ -86,7 +86,7 @@ it("wakes the Worker exactly once when supervision runs before a background comp
       cwd: h.app.store.tasks.get(id)!.workspacePath,
       cmd: "printf done",
     });
-    assert.equal(await h.app.workerLoop.tick(id), false);
+    assert.equal(await h.app.agentLoop.tick(id), false);
     assert.equal(prompts.length, 0);
     await eventually(() => existsSync(h.app.paths.operationDir(op.id) + "/result.json"));
 
@@ -103,7 +103,7 @@ it("wakes the Worker exactly once when supervision runs before a background comp
   }
 });
 
-it("Router cancellation terminates the actual background process group and aborts the Worker", async () => {
+it("Router cancellation terminates the actual background process group and aborts the Agent", async () => {
   let aborted = 0;
   const h = temporaryApp((factory) => async (input) => {
     const facade = await factory(input);
@@ -165,12 +165,12 @@ it("keeps the Task objective and earlier requirements across multiple Runs and a
   });
   try {
     const id = task(h);
-    await h.app.workerLoop.tick(id);
+    await h.app.agentLoop.tick(id);
     h.app.submitConsole({ taskId: id, text: "Preserve REQUIREMENT_ONE" });
-    await h.app.workerLoop.tick(id);
+    await h.app.agentLoop.tick(id);
     await h.app.sessions.closeAll();
     h.app.submitConsole({ taskId: id, text: "Preserve REQUIREMENT_TWO" });
-    await h.app.workerLoop.tick(id);
+    await h.app.agentLoop.tick(id);
     const prompt = prompts.at(-1)!;
     assert.ok(prompt.includes("GOAL_FINAL_MARKER"));
     assert.ok(prompt.includes("REQUIREMENT_ONE"));

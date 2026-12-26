@@ -1,4 +1,4 @@
-import { validateWorkerTools } from "../worker/definition.js";
+import { validateAgentTools } from "../agent/definition.js";
 import { execFileSync } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
@@ -9,7 +9,7 @@ import type { WorkspaceManager } from "../execution/workspace.js";
 import { snapshotSkillsForTask } from "../catalog/index.js";
 import type {
   Task,
-  WorkerDefinitionSpec,
+  AgentDefinitionSpec,
 } from "../types.js";
 import { nowIso } from "../ids.js";
 
@@ -28,12 +28,13 @@ export class RouterTools {
       operationId: string | null,
     ) => void,
     private readonly definitions?: {
-      get(id: string): WorkerDefinitionSpec | null;
-      list(): WorkerDefinitionSpec[];
+      get(id: string): AgentDefinitionSpec | null;
+      list(): AgentDefinitionSpec[];
     },
     private readonly opts?: {
       getRepoAuth?: (repoId: string) => { token?: string; sshKey?: string } | undefined;
       onTaskSettled?: (taskId: string) => void;
+      acknowledgeFeishu?: () => boolean;
     },
   ) {}
 
@@ -102,11 +103,11 @@ export class RouterTools {
       this.store.catalog.getDefinition(input.definition);
     if (!def || !active.some((d) => d.id === input.definition)) {
       throw new Error(
-        `Unknown or inactive worker definition: ${input.definition}`,
+        `Unknown or inactive agent definition: ${input.definition}`,
       );
     }
 
-    validateWorkerTools(def);
+    validateAgentTools(def);
 
     if (input.parentTaskId) {
       const parent = this.store.tasks.get(input.parentTaskId);
@@ -125,7 +126,7 @@ export class RouterTools {
     if (!primary) throw new Error(`Trigger not found: ${primaryTriggerId}`);
 
     // Messages that arrived in one new conversation before its first Task was
-    // created must not fork into duplicate Workers just because Router batched them.
+    // created must not fork into duplicate Agents just because Router batched them.
     const conversation =
       !input.parentTaskId && primary.threadId
         ? this.store.tasks.findOpenByThread(primary.threadId)
@@ -171,6 +172,15 @@ export class RouterTools {
         this.store.inbox.insertOrGet({ target: task.id, triggerId: tid });
       }
 
+      if (!input.parentTaskId && primary.source === "feishu" && primary.threadId &&
+          this.opts?.acknowledgeFeishu?.()) {
+        this.delivery.enqueue({
+          channel: "feishu",
+          target: primary.threadId,
+          content: `已接单 #${task.id.replace(/^task_/, "").slice(0,8)}，可以在本话题补充要求。完成后我会在这里回复。`,
+          idempotencyKey: `receipt:${primary.id}`,
+        });
+      }
       return { taskId: task.id, created: true };
     });
 
@@ -331,7 +341,7 @@ export class RouterTools {
   private createTaskRecord(input: {
     ownerId: string;
     objective: string;
-    definition: WorkerDefinitionSpec;
+    definition: AgentDefinitionSpec;
     originTriggerId: string;
     parentTaskId?: string | null;
     repoId?: string | null;

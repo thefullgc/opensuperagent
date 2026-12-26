@@ -38,6 +38,7 @@ export const sourceLabels: Record<string, string> = {
   discord: "source.discord",
   telegram: "source.telegram",
   system: "source.system",
+  schedule: "source.schedule",
 };
 export function time(value: string | null, full = false) {
   if (!value) return tr("common.noRecord");

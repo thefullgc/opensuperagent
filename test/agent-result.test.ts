@@ -4,7 +4,7 @@ import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { pizzaHarness, submitResultCall } from "./helpers/pizza.js";
 
-it("continues a text-only Worker turn and completes through a later result submission", async () => {
+it("continues a text-only Agent turn and completes through a later result submission", async () => {
   let calls = 0;
   const h = await pizzaHarness(() =>
     ++calls === 1
@@ -24,10 +24,10 @@ it("continues a text-only Worker turn and completes through a later result submi
   );
   try {
     const id = h.task();
-    await h.app.workerLoop.tick(id);
+    await h.app.agentLoop.tick(id);
     assert.equal(h.app.store.tasks.get(id)!.status, "active");
     assert.equal(h.app.store.inbox.listPending(id).length, 1);
-    await h.app.workerLoop.tick(id);
+    await h.app.agentLoop.tick(id);
     assert.equal(h.app.store.tasks.get(id)!.status, "completed");
     assert.equal(
       h.app.store.tasks.get(id)!.result!.summary,
@@ -47,22 +47,29 @@ it("persists the result-repair budget across restart and fails clearly after two
   let originalStopped = false;
   try {
     const id = h.task();
-    await h.app.workerLoop.tick(id);
+    await h.app.agentLoop.tick(id);
     assert.equal(h.app.store.tasks.get(id)!.status, "active");
+    // Simulate a follow-up queued before the upgrade. The new loop must
+    // count it against the same retry budget after restart.
+    const previous = h.app.store.db.prepare(`
+      UPDATE triggers SET external_id = replace(external_id, 'agent-result:', 'worker-result:')
+      WHERE source = 'system' AND external_id LIKE 'agent-result:%:1'
+    `).run();
+    assert.equal(previous.changes, 1);
     await h.app.stop();
     originalStopped = true;
     restarted = h.create();
     await restarted.sessions.recoverIncomplete();
-    await restarted.workerLoop.tick(id);
+    await restarted.agentLoop.tick(id);
     assert.equal(restarted.store.tasks.get(id)!.status, "active");
-    await restarted.workerLoop.tick(id);
+    await restarted.agentLoop.tick(id);
     assert.equal(restarted.store.tasks.get(id)!.status, "failed");
     assert.match(
       restarted.store.tasks.get(id)!.result!.summary,
       /未提交任务结果/,
     );
     assert.equal(restarted.store.inbox.listPending(id).length, 0);
-    assert.equal(await restarted.workerLoop.tick(id), false);
+    assert.equal(await restarted.agentLoop.tick(id), false);
     assert.equal(h.requests.length, 3);
   } finally {
     await restarted?.stop();
@@ -94,14 +101,14 @@ it("reserves waiting for explicit needs_input and does not reuse an older reques
   });
   try {
     const id = h.task();
-    await h.app.workerLoop.tick(id);
+    await h.app.agentLoop.tick(id);
     assert.equal(h.app.store.tasks.get(id)!.status, "waiting");
     assert.equal(h.app.store.inbox.listPending(id).length, 0);
-    assert.equal(await h.app.workerLoop.tick(id), false);
+    assert.equal(await h.app.agentLoop.tick(id), false);
     h.app.submitConsole({ taskId: id, text: "Use Markdown" });
-    await h.app.workerLoop.tick(id);
+    await h.app.agentLoop.tick(id);
     assert.equal(h.app.store.tasks.get(id)!.status, "active");
-    await h.app.workerLoop.tick(id);
+    await h.app.agentLoop.tick(id);
     assert.equal(h.app.store.tasks.get(id)!.status, "completed");
     assert.equal(round, 3);
   } finally {
@@ -126,7 +133,7 @@ it("marks interrupted model execution failed and allows an explicit retry in the
   try {
     const id = h.task();
     const workspace = h.app.store.tasks.get(id)!.workspacePath;
-    await assert.rejects(h.app.workerLoop.tick(id), /Context window/);
+    await assert.rejects(h.app.agentLoop.tick(id), /Context window/);
     assert.equal(h.app.store.tasks.get(id)!.status, "failed");
     assert.ok(h.app.store.tasks.get(id)!.result?.summary);
     retry = true;
@@ -136,7 +143,7 @@ it("marks interrupted model execution failed and allows an explicit retry in the
     });
     assert.deepEqual(message.decision, { kind: "task", taskId: id });
     assert.equal(h.app.store.tasks.get(id)!.status, "pending");
-    await h.app.workerLoop.tick(id);
+    await h.app.agentLoop.tick(id);
     assert.equal(h.app.store.tasks.get(id)!.status, "completed");
     assert.equal(h.app.store.tasks.get(id)!.workspacePath, workspace);
     assert.equal(h.requests.length, 2);
@@ -165,10 +172,10 @@ it("recovers legacy waiting tasks that never submitted a result without duplicat
     h.app.store.runs.transition(batch.run.id, "submitted", "completed");
     h.app.store.inbox.markDone(batch.items.map((item) => item.id));
     h.app.store.tasks.transition(id, "pending", "waiting");
-    await h.app.workerLoop.tick(id);
+    await h.app.agentLoop.tick(id);
     assert.equal(h.app.store.tasks.get(id)!.status, "active");
     assert.equal(h.app.store.inbox.listPending(id).length, 1);
-    await h.app.workerLoop.tick(id);
+    await h.app.agentLoop.tick(id);
     assert.equal(h.app.store.tasks.get(id)!.status, "completed");
     assert.equal(h.requests.length, 1);
   } finally {
@@ -215,7 +222,7 @@ it("does not retry or fail an observer that omitted submit_result", async () => 
     const executor = finishWithoutResult("executor", "executor");
     const observer = finishWithoutResult("observer", "observer");
 
-    assert.equal(await h.app.workerLoop.tick(observer.taskId), false);
+    assert.equal(await h.app.agentLoop.tick(observer.taskId), false);
     assert.equal(h.app.store.tasks.get(observer.taskId)!.status, "waiting");
     assert.equal(h.app.store.tasks.get(observer.taskId)!.result, null);
     assert.equal(h.app.store.inbox.listPending(observer.taskId).length, 0);
@@ -232,17 +239,17 @@ it("does not retry or fail an observer that omitted submit_result", async () => 
     const followUps = () =>
       h.app.store.db
         .prepare(
-          "SELECT external_id FROM triggers WHERE source = 'system' AND external_id LIKE 'worker-result:%'",
+          "SELECT external_id FROM triggers WHERE source = 'system' AND external_id LIKE 'agent-result:%'",
         )
         .all() as { external_id: string }[];
     assert.deepEqual(followUps(), []);
 
-    assert.equal(await h.app.workerLoop.tick(executor.taskId), true);
+    assert.equal(await h.app.agentLoop.tick(executor.taskId), true);
     assert.equal(h.app.store.tasks.get(executor.taskId)!.status, "active");
     assert.equal(h.app.store.inbox.listPending(executor.taskId).length, 1);
     assert.deepEqual(
       followUps().map((row) => row.external_id),
-      [`worker-result:${executor.runId}:1`],
+      [`agent-result:${executor.runId}:1`],
     );
     assert.equal(h.app.store.tasks.get(observer.taskId)!.status, "waiting");
     assert.equal(h.requests.length, 0);

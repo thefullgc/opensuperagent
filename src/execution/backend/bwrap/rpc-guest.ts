@@ -1,6 +1,6 @@
-import { mcpSpec, type ParsedMcpArgs, type mcpCommand } from "../../../worker/mcp-command.js";
+import { mcpSpec, type ParsedMcpArgs, type mcpCommand } from "../../../agent/mcp-command.js";
 /**
- * Worker entry inside the long-lived bwrap child.
+ * Agent entry inside the long-lived bwrap child.
  * The API key is not in the environment, the spec, or any RPC payload.
  * Model calls go to the loopback forwarder, which splices to the host proxy.
  */
@@ -11,8 +11,8 @@ import { pathToFileURL } from "node:url";
 import { connect, createServer, type Socket } from "node:net";
 import type { EventEmitter } from "node:events";
 import type { CliToolInput, ToolDefinition, ToolsOptionEntry } from "@tomsun28/pizza";
-import { submitResultCommand } from "../../../worker/commands.js";
-import { skillGuide, workerCliGuard } from "../../../session/native-worker-tools.js";
+import { submitResultCommand } from "../../../agent/commands.js";
+import { skillGuide, agentCliGuard } from "../../../session/native-agent-tools.js";
 import { TaggingStore, type EventAppendInput } from "../../../session/tagging-store.js";
 import { validateToolArguments } from "../../../llm/tool-validation.js";
 import { assertGuestSpec, type GuestSpec } from "./guest-spec.js";
@@ -214,7 +214,7 @@ async function openFacade(spec: GuestSpec, model: PromptModel): Promise<GuestSes
   const pizza = await import("@tomsun28/pizza");
   mkdirSync(spec.agentDir, { recursive: true });
   const skills = pizza.loadSkillsFromDir({ dir: spec.skillsDir, source: "task" });
-  const checkCli = workerCliGuard(spec.workspace, skills.skills, spec.allowShell);
+  const checkCli = agentCliGuard(spec.workspace, skills.skills, spec.allowShell);
   const auth = pizza.AuthStorage.inMemory();
   const registry = pizza.ModelRegistry.inMemory(auth);
   registry.registerProvider(model.provider, {
@@ -309,7 +309,7 @@ async function openFacade(spec: GuestSpec, model: PromptModel): Promise<GuestSes
   const cli = created.facade.getToolDefinition("cli");
   if (!cli?.resolve) {
     await created.facade.disposeAsync();
-    throw new Error("Pizza Worker CLI is unavailable");
+    throw new Error("Pizza Agent CLI is unavailable");
   }
   const resolve = cli.resolve;
   const execute = cli.execute;

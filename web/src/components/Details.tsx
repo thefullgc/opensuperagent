@@ -28,7 +28,7 @@ import { Button } from "./ui/button";
 import { EmptyState, SourceIcon, Status, EventFeed } from "./shared";
 import { modelRef, useSettings } from "../lib/modelref";
 export type Selection = {
-  kind: "task" | "worker" | "skill" | "source";
+  kind: "task" | "agent" | "skill" | "source";
   id: string;
 } | null;
 export function DetailPanel({
@@ -111,8 +111,8 @@ export function DetailPanel({
       setBusy(false);
     }
   }
-  const worker =
-    selection?.kind === "worker"
+  const agent =
+    selection?.kind === "agent"
       ? data.definitions.find((w) => w.id === selection.id)
       : null;
   const source =
@@ -122,8 +122,8 @@ export function DetailPanel({
   const title =
     selection?.kind === "task"
       ? tr("details.taskTitle")
-      : selection?.kind === "worker"
-        ? tr("common.workerDefinition")
+      : selection?.kind === "agent"
+        ? tr("common.agentDefinition")
         : selection?.kind === "skill"
           ? tr("details.skillTitle")
           : tr("common.messageChannel");
@@ -274,12 +274,12 @@ export function DetailPanel({
                     <div className="trace-step">
                       <div className="trace-icon teal"><GridFourIcon/></div>
                       <div>
-                        <h3>{tr("workers.appSnapshot")}</h3>
+                        <h3>{tr("agents.appSnapshot")}</h3>
                         <div className="tag-list">{task.definition.mcpServers?.map(id=><span key={id} className="tag">{id}</span>)}</div>
                         {appCalls?.length ? appCalls.map(({event,audit})=>
                           <p key={event.id}><code>{audit.target}</code>{" "}
-                            <small>{tr(audit.outcome==="approval_required"?"workers.approvalRequired":"workers."+audit.outcome)} · {time(event.createdAt)} {audit.detail}</small></p>
-                        ) : <small>{tr("workers.noCalls")}</small>}
+                            <small>{tr(audit.outcome==="approval_required"?"agents.approvalRequired":"agents."+audit.outcome)} · {time(event.createdAt)} {audit.detail}</small></p>
+                        ) : <small>{tr("agents.noCalls")}</small>}
                       </div>
                     </div>
                   )}
@@ -346,7 +346,7 @@ export function DetailPanel({
                       </div>
                       <div className="run-card">
                         <h3>
-                          {tr("details.workerRound")}{" "}
+                          {tr("details.agentRound")}{" "}
                           {index + 1}
                           {" "}{tr("details.roundSuffix")}{" "}
                           <span className="tag">
@@ -431,7 +431,7 @@ export function DetailPanel({
                         <CheckCircleIcon />
                       </div>
                       <div>
-                        <h3>{tr("details.workerResult")}</h3>
+                        <h3>{tr("details.agentResult")}</h3>
                         <p className="preserve-lines">{task.result.summary}</p>
                         {task.result.artifacts?.map((artifact) => (
                           <code key={artifact} className="artifact">
@@ -448,7 +448,7 @@ export function DetailPanel({
                       </div>
                       <div>
                         <h3>
-                          Delivery → {sourceName(d.channel) ?? d.channel}{" "}
+                          {tr("ops.overviewFeedback")} → {sourceName(d.channel) ?? d.channel}{" "}
                           <span className="tag">
                             {(
                               {
@@ -462,7 +462,10 @@ export function DetailPanel({
                           </span>
                         </h3>
                         <p className="preserve-lines">{d.content}</p>
-                        <small>{d.target}</small>
+                        <small>{d.target} · {d.id}</small>
+                        {(d.status==="failed" || d.status==="unknown") && (
+                          <p><a href="#issues" className="ops-delivery-link">{tr("nav.issues")} ↗</a></p>
+                        )}
                         {d.status === "unknown" && (
                           <div className="delivery-confirm">
                             <p>
@@ -545,27 +548,27 @@ export function DetailPanel({
               )}
             </>
           )}
-          {selection?.kind === "worker" && worker && (
+          {selection?.kind === "agent" && agent && (
             <>
               <div className="object-intro">
                 <span className="object-icon teal">
                   <RobotIcon size={27} />
                 </span>
-                <h2>{worker.id}</h2>
-                <p>{tr(worker.description)}</p>
+                <h2>{agent.id}</h2>
+                <p>{tr(agent.description)}</p>
               </div>
               <div className="definition-spec">
                 <div>
                   <span>{tr("common.model")}</span>
-                  <b>{modelRef(worker, settings).primary}</b>
-                  {modelRef(worker, settings).secondary && (
-                    <small>{modelRef(worker, settings).secondary}</small>
+                  <b>{modelRef(agent, settings).primary}</b>
+                  {modelRef(agent, settings).secondary && (
+                    <small>{modelRef(agent, settings).secondary}</small>
                   )}
                 </div>
               </div>
               <h3 className="detail-section-heading">{tr("details.toolPerms")}</h3>
               <div className="tag-list">
-                {worker.tools.map((tool) => (
+                {agent.tools.map((tool) => (
                   <span className="tag" key={tool}>
                     {tool}
                   </span>
@@ -573,12 +576,12 @@ export function DetailPanel({
               </div>
               <h3 className="detail-section-heading">
                 {tr("details.referencedSkills")}{" "}
-                <span>{worker.skills.length}</span>
+                <span>{agent.skills.length}</span>
               </h3>
               <p className="muted">
                 {tr("details.skillsNote")}{" "}
               </p>
-              {worker.skills.map((name) => (
+              {agent.skills.map((name) => (
                 <button
                   key={name}
                   className="linked-row"
@@ -589,18 +592,18 @@ export function DetailPanel({
                   <ArrowUpRightIcon />
                 </button>
               ))}
-              <h3 className="detail-section-heading">{tr("nav.apps")} <span>{worker.mcpServers?.length??0}</span></h3>
-              {worker.mcpServers?.map(id=>{
+              <h3 className="detail-section-heading">{tr("nav.apps")} <span>{agent.mcpServers?.length??0}</span></h3>
+              {agent.mcpServers?.map(id=>{
                 const app=settings?.mcpServers?.find(s=>s.id===id);
                 return <a className="linked-row" href="#apps" key={id} onClick={onClose}>
                   <GridFourIcon/><span>{app?.name??id}</span><small>{app?.enabled?tr("common.enabled"):tr("apps.disabled")}</small><ArrowUpRightIcon/>
                 </a>
               })}
               <h3 className="detail-section-heading">System Prompt</h3>
-              <pre className="prompt-block">{worker.systemPrompt}</pre>
+              <pre className="prompt-block">{agent.systemPrompt}</pre>
               <h3 className="detail-section-heading">{tr("details.relatedTasks")}</h3>
               {data.tasks
-                .filter((t) => t.definition.id === worker.id)
+                .filter((t) => t.definition.id === agent.id)
                 .map((t) => (
                   <button
                     key={t.id}
@@ -614,9 +617,9 @@ export function DetailPanel({
                 ))}
             </>
           )}
-          {selection?.kind === "worker" && !worker && (
-            <EmptyState title={tr("details.workerGone")}>
-              {tr("details.workerGoneNote")}{" "}
+          {selection?.kind === "agent" && !agent && (
+            <EmptyState title={tr("details.agentGone")}>
+              {tr("details.agentGoneNote")}{" "}
             </EmptyState>
           )}
           {selection?.kind === "skill" && !skill && !error && (
@@ -645,7 +648,7 @@ export function DetailPanel({
                     <button
                       className="tag clickable"
                       key={d.id}
-                      onClick={() => onSelect({ kind: "worker", id: d.id })}
+                      onClick={() => onSelect({ kind: "agent", id: d.id })}
                     >
                       <RobotIcon size={14} />
                       {d.id}
@@ -720,7 +723,7 @@ export function DetailPanel({
                 <p>
                   <span>01</span>
                   {tr("details.ruleOwned")} <ArrowRightIcon size={14} />
-                  {" "}{tr("details.ruleToWorker")}{" "}
+                  {" "}{tr("details.ruleToAgent")}{" "}
                 </p>
                 <p>
                   <span>02</span>
@@ -729,7 +732,7 @@ export function DetailPanel({
                 </p>
                 <p>
                   <span>03</span>
-                  {tr("details.workerResult")}{" "}
+                  {tr("details.agentResult")}{" "}
                   <ArrowRightIcon size={14} /> {tr("details.ruleDelivery")}{" "}
                 </p>
               </div>
