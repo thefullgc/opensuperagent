@@ -27,7 +27,7 @@ jobs:
             node: "22.19.0"
           - os: ubuntu-latest
             node: "24"
-          - os: macos-latest
+          - os: macos-15-intel
             node: "24"
     steps:
       - name: Check out source
