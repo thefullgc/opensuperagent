@@ -231,7 +231,9 @@ it("inprocess killScope stops the cli process and leaves another task running", 
     const pending = backend.shell().exec({
       taskId,
       source: "cli",
-      command: "printf '%s' $$; sleep 30",
+      // Keep the reported PID as the only process in the group. A forked
+      // sleep can remain visible on macOS until the orphan is reaped.
+      command: "printf '%s' $$; exec sleep 30",
       cwd: dir,
       timeoutMs: 0,
       onData(chunk) {
