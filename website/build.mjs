@@ -12,7 +12,7 @@ const url = "https://opensuperagent.hertzbeat.com/";
 const version = JSON.parse(readFileSync("../package.json")).version;
 rmSync("dist", { recursive: true, force: true });
 cpSync("public", "dist", { recursive: true });
-cpSync("../resource/flow.png", "dist/flow.png");
+cpSync("../resource/router.png", "dist/router.png");
 cpSync("../resource/banner.png", "dist/banner.png");
 mkdirSync("dist/zh");
 const commands = [
@@ -127,7 +127,7 @@ for (const zh of [false, true]) {
 <p>${t("Here’s how a team might review a pull request.", "以群里的一条消息为例。")}</p>
 <blockquote>${t("@bot Can we ship this PR today?", "@机器人 这个 PR 今天能上线吗？")}</blockquote>
 <ol>${[t("Router sends the request to the coordinator.", "Router 把请求交给协调智能体。"), t("The coordinator asks Review to inspect the diff and QA to check test coverage.", "协调智能体请 Review 审查代码变更，让 QA 检查测试覆盖。"), t("The bot replies in the thread with blockers and a release recommendation.", "机器人在原会话中回复阻塞项和上线建议。")].map((x) => "<li>" + x + "</li>").join("")}</ol></div>
-<a href="/flow.png"><img loading="lazy" width="2860" height="1040" src="/flow.png" alt="${t("Console showing how Router connects to agents", "控制台中的智能体协作拓扑")}"></a></section>
+<a href="/router.png"><img loading="lazy" width="2860" height="1280" src="/router.png" alt="${t("Router can reply directly or route a request to an agent", "Router 可以直接回复或将请求交给智能体")}"></a></section>
 <section id="install"><small>${start}</small><h2>${t("Run OpenSuperAgent", "部署 OpenSuperAgent")}</h2>
 <div class="choices">${commands.map(([name], i) => `<button aria-pressed="${i === 0}" aria-controls="cmd${i}">${name}</button>`).join("")}</div>
 ${commands.map(([, cmd], i) => `<div id="cmd${i}" ${i ? "hidden" : ""}><p>${hints[i]}</p><div class="terminal"><pre><code>${cmd}</code></pre><button aria-live="polite">${t("Copy", "复制")}</button></div></div>`).join("")}

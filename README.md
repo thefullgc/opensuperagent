@@ -16,14 +16,7 @@ The design draws on the DeepSeek Harness team’s [Super-agent Design Exploratio
 
 Router can answer directly or delegate the request to a coordinator. With repository access, Review can check the diff while QA checks test coverage. GitHub events, webhooks and schedules can also trigger tasks.
 
-![Router connects incoming requests to internal agents](resource/flow.png)
-
-<details>
-<summary>View the Router trace</summary>
-
 ![Router can reply directly or route a request to an agent](resource/router.png)
-
-</details>
 
 ## Quick start
 

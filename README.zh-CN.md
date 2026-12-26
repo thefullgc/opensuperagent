@@ -16,14 +16,7 @@
 
 Router 可以直接回答，也可以把请求交给协调智能体。有仓库权限时，协调智能体可以分派任务，让 Review 审查代码变更，让 QA 检查测试覆盖。GitHub 事件、Webhook 和定时计划也能触发任务。
 
-![Router 将渠道请求分配给内部智能体](resource/flow.png)
-
-<details>
-<summary>查看 Router 路由详情</summary>
-
 ![Router 可以直接回复或将请求交给智能体](resource/router.png)
-
-</details>
 
 ## 快速开始
 
