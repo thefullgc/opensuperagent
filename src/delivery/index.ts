@@ -1,29 +1,47 @@
 import type { Store } from "../storage/index.js";
 import type { Delivery } from "../types.js";
 import { HttpError } from "../channels/http.js";
+
 export interface DeliveryChannel {
   readonly name: string;
   isEnabled?(): boolean;
   send(delivery: Delivery): Promise<{ externalMessageId: string | null }>;
 }
+
 export class ConsoleChannel implements DeliveryChannel {
   readonly name = "console";
   async send(delivery: Delivery) {
     return { externalMessageId: `console:${delivery.id}` };
   }
 }
+
+export interface DeliveryOptions {
+  maxRetryAttempts?: number;
+  baseRetryMs?: number;
+  onEnqueue?: () => void;
+  onScheduleRetry?: (delayMs: number) => void;
+}
+
 export class DeliveryService {
   private readonly channels = new Map<string, DeliveryChannel>();
   private flushing: Promise<number> | null = null;
+  private readonly maxRetryAttempts: number;
+  private readonly baseRetryMs: number;
+
   constructor(
     private readonly store: Store,
     private readonly onStatus?: (delivery: Delivery, error?: string) => void,
+    private readonly options: DeliveryOptions = {},
   ) {
+    this.maxRetryAttempts = options.maxRetryAttempts ?? 5;
+    this.baseRetryMs = options.baseRetryMs ?? 2000;
     this.register(new ConsoleChannel());
   }
+
   register(channel: DeliveryChannel) {
     this.channels.set(channel.name, channel);
   }
+
   recoverInterrupted(): number {
     return Number(
       this.store.db
@@ -33,14 +51,18 @@ export class DeliveryService {
         .run().changes,
     );
   }
+
   enqueue(input: {
     channel: string;
     target: string;
     content: string;
     idempotencyKey: string;
   }): Delivery {
-    return this.store.deliveries.insert(input);
+    const delivery = this.store.deliveries.insert(input);
+    this.options.onEnqueue?.();
+    return delivery;
   }
+
   flushPending(): Promise<number> {
     if (this.flushing) return this.flushing;
     this.flushing = this.flush().finally(() => {
@@ -48,6 +70,7 @@ export class DeliveryService {
     });
     return this.flushing;
   }
+
   private async flush(): Promise<number> {
     const groups = new Map<string, Delivery[]>();
     const blocked = new Set(
@@ -58,9 +81,17 @@ export class DeliveryService {
         .all()
         .map((r) => `${r.channel}:${r.target}`),
     );
+    const nowIso = new Date().toISOString();
+    // Destinations with an earlier pending item currently in backoff must wait
+    // so per-destination message ordering is strictly preserved.
+    const backingOff = new Set<string>();
     for (const delivery of this.store.deliveries.listPending()) {
-      if (blocked.has(`${delivery.channel}:${delivery.target}`)) continue;
       const key = `${delivery.channel}:${delivery.target}`;
+      if (blocked.has(key) || backingOff.has(key)) continue;
+      if (delivery.nextRetryAt && delivery.nextRetryAt > nowIso) {
+        backingOff.add(key);
+        continue;
+      }
       const group = groups.get(key);
       if (group) group.push(delivery);
       else groups.set(key, [delivery]);
@@ -93,15 +124,64 @@ export class DeliveryService {
               sent++;
               this.onStatus?.(this.store.deliveries.get(delivery.id)!);
             } catch (error) {
+              const message = String(error);
+              // Explicit pre-execution rejections (429 rate limit / 503 unavailable)
+              // are safe to retry with backoff without risking duplicate sends.
+              if (
+                error instanceof HttpError &&
+                (error.status === 429 || error.status === 503)
+              ) {
+                const nextAttempt = (delivery.attempts ?? 0) + 1;
+                if (nextAttempt <= this.maxRetryAttempts) {
+                  const backoffMs = Math.min(
+                    60_000,
+                    Math.max(
+                      error.retryAfterMs ?? 0,
+                      this.baseRetryMs * 2 ** (nextAttempt - 1),
+                    ),
+                  );
+                  const nextRetryAt = new Date(
+                    Date.now() + backoffMs,
+                  ).toISOString();
+                  this.store.deliveries.scheduleRetry(
+                    delivery.id,
+                    nextAttempt,
+                    nextRetryAt,
+                    message,
+                  );
+                  this.onStatus?.(
+                    this.store.deliveries.get(delivery.id)!,
+                    `${message} (retry ${nextAttempt}/${this.maxRetryAttempts} in ${Math.round(backoffMs / 1000)}s)`,
+                  );
+                  this.options.onScheduleRetry?.(backoffMs);
+                  break;
+                }
+                this.store.deliveries.markStatus(
+                  delivery.id,
+                  "sending",
+                  "failed",
+                  message,
+                );
+                this.onStatus?.(
+                  this.store.deliveries.get(delivery.id)!,
+                  `${message} (exhausted ${this.maxRetryAttempts} retries)`,
+                );
+                continue;
+              }
               // A timeout/5xx may have happened after the remote side accepted the message.
               const status =
                 error instanceof HttpError && error.status < 500
                   ? "failed"
                   : "unknown";
-              this.store.deliveries.markStatus(delivery.id, "sending", status);
+              this.store.deliveries.markStatus(
+                delivery.id,
+                "sending",
+                status,
+                message,
+              );
               this.onStatus?.(
                 this.store.deliveries.get(delivery.id)!,
-                String(error),
+                message,
               );
               if (status === "unknown") break;
             }

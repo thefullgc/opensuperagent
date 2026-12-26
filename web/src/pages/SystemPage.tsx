@@ -3,10 +3,12 @@ import { useEffect, useState } from "react";
 import {
   api,
   setToken,
+  type MetricsInfo,
   type Overview,
   type SystemInfo,
 } from "../api";
 import {
+  ArrowClockwiseIcon,
   CpuIcon,
   ShieldCheckIcon,
   ArrowUpRightIcon,
@@ -23,14 +25,17 @@ const healthStatusCopy = {
 export function SystemPage({ data }: { data: Overview }) {
   useLocale();
   const [info, setInfo] = useState<SystemInfo | null>(null);
+  const [metrics, setMetrics] = useState<MetricsInfo | null>(null);
+  const [gcBusy, setGcBusy] = useState(false);
+  const [gcNote, setGcNote] = useState("");
   const [error, setError] = useState("");
   useEffect(() => {
     let cancelled = false;
-    api
-      .system()
-      .then((r) => {
+    Promise.all([api.system(), api.metrics().catch(() => null)])
+      .then(([r, m]) => {
         if (!cancelled) {
           setInfo(r);
+          setMetrics(m);
           setError("");
         }
       })
@@ -184,6 +189,56 @@ export function SystemPage({ data }: { data: Overview }) {
               <dd>{tr("system.seeConnections")}</dd>
             </dl>
           </section>
+          {metrics && (
+            <section className="panel settings-panel">
+              <h2>
+                <CpuIcon />
+                {tr("system.usageTitle")}
+              </h2>
+              <dl>
+                <dt>{tr("system.tokensInput")}</dt>
+                <dd>{metrics.tokens.inputTokens.toLocaleString()}</dd>
+                <dt>{tr("system.tokensOutput")}</dt>
+                <dd>{metrics.tokens.outputTokens.toLocaleString()}</dd>
+                <dt>{tr("system.estimatedCost")}</dt>
+                <dd>${metrics.tokens.estimatedCostUsd.toFixed(4)}</dd>
+                <dt>{tr("system.dagBlocked")}</dt>
+                <dd>
+                  {metrics.tasks.blockedByDag} / {metrics.tasks.subtasks}{" "}
+                  {tr("system.subtasks")}
+                </dd>
+                <dt>{tr("system.mcpSummary")}</dt>
+                <dd>
+                  {metrics.mcp.connected}/{metrics.mcp.configured} ({metrics.mcp.tools}{" "}
+                  {tr("system.mcpTools")})
+                </dd>
+              </dl>
+              <Button
+                variant="outline"
+                disabled={gcBusy}
+                onClick={() => {
+                  setGcBusy(true);
+                  void api
+                    .runGc()
+                    .then((r) => {
+                      setGcNote(
+                        tr("system.gcDone", {
+                          v0: r.journalDeleted,
+                          v1: r.blobsDeleted,
+                          v2: r.workspacesCleaned,
+                        }),
+                      );
+                      return api.metrics().then(setMetrics);
+                    })
+                    .catch((e) => setGcNote(String(e)))
+                    .finally(() => setGcBusy(false));
+                }}
+              >
+                <ArrowClockwiseIcon /> {tr("system.runGc")}
+              </Button>
+              {gcNote && <p className="muted" style={{ marginTop: 8 }}>{gcNote}</p>}
+            </section>
+          )}
         </div>
     </>
   );

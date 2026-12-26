@@ -1,4 +1,5 @@
 import type { SettingsStore } from "../settings/store.js";
+import type { Store } from "../storage/index.js";
 import type { IngressInput } from "../types.js";
 import type { EventBus } from "../events/bus.js";
 import { DiscordConnection } from "./discord-connection.js";
@@ -18,10 +19,22 @@ export class ChannelManager {
     private readonly settings: SettingsStore,
     private readonly accept: (input: IngressInput) => void,
     private readonly events: EventBus,
+    private readonly store?: Store,
   ) {}
 
   /** Restart-or-create connections so the running set matches settings. */
   reconcile() {
+    if (this.store) {
+      const telegramIds = this.settings.channels
+        .filter((c) => c.type === "telegram")
+        .map((c) => c.id);
+      this.store.db
+        .prepare(
+          `DELETE FROM telegram_poll_cursors
+           WHERE instance_id NOT IN (SELECT value FROM json_each(?))`,
+        )
+        .run(JSON.stringify(telegramIds));
+    }
     const want = new Map<string, string>();
     for (const instance of this.settings.channels) {
       const cfg = instance.config as { token?: string };
@@ -41,7 +54,13 @@ export class ChannelManager {
       const conn: AnyConnection =
         instance.type === "discord"
           ? new DiscordConnection(id, this.settings, this.accept, this.events)
-          : new TelegramConnection(id, this.settings, this.accept, this.events);
+          : new TelegramConnection(
+              id,
+              this.settings,
+              this.accept,
+              this.events,
+              this.store,
+            );
       this.connections.set(id, { key, conn });
       conn.start();
     }

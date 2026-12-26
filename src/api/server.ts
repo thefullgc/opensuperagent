@@ -4,7 +4,7 @@ import {
   type ServerResponse,
 } from "node:http";
 import { readFileSync, existsSync, statSync, readdirSync } from "node:fs";
-import { join, extname, resolve, dirname } from "node:path";
+import { join, extname, resolve, dirname, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { App } from "../app.js";
 import { parseListen } from "../config.js";
@@ -14,6 +14,7 @@ import { SettingsError } from "../settings/store.js";
 import { LlmClient } from "../llm/client.js";
 import { z, ZodError } from "zod";
 import { ConsoleView } from "./console-view.js";
+import { handleExtensionRoutes } from "./routes-extensions.js";
 import { importDefinitionFile, importSkillDir } from "../catalog/index.js";
 
 type SseClient = { res: ServerResponse; id: string };
@@ -35,6 +36,8 @@ const WorkerDefinitionInput = z.object({
     })
     .nullable()
     .optional(),
+  mcpServers: z.array(z.string().trim().min(1).max(60)).max(20).optional(),
+  canSpawnSubtasks: z.boolean().optional(),
 });
 
 /** Validated custom worker definition; the id comes from the URL. */
@@ -51,6 +54,8 @@ function parseWorkerDefinition(id: string, input: unknown) {
     skills: parsed.skills,
     ...(parsed.cli ? { cli: parsed.cli } : {}),
     ...(parsed.modelSelection ? { modelSelection: parsed.modelSelection } : {}),
+    ...(parsed.mcpServers?.length ? { mcpServers: parsed.mcpServers } : {}),
+    ...(parsed.canSpawnSubtasks ? { canSpawnSubtasks: true } : {}),
   };
 }
 
@@ -593,6 +598,19 @@ export class ApiServer {
       }
 
       const view = new ConsoleView(this.app);
+      if (
+        await handleExtensionRoutes({
+          app: this.app,
+          view,
+          req,
+          res,
+          path,
+          json,
+          readJson,
+        })
+      ) {
+        return;
+      }
       if (req.method === "GET" && path === "/api/overview") {
         return json(res, 200, view.overview());
       }
@@ -1001,7 +1019,7 @@ export class ApiServer {
   private serveStatic(urlPath: string, res: ServerResponse): void {
     const safe = urlPath === "/" ? "/index.html" : urlPath;
     const filePath = resolve(this.webRoot, "." + safe);
-    if (!filePath.startsWith(this.webRoot)) {
+    if (filePath !== this.webRoot && !filePath.startsWith(this.webRoot + sep)) {
       json(res, 403, { error: "forbidden" });
       return;
     }

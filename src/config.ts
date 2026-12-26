@@ -50,6 +50,7 @@ const ConfigSchema = z.object({
     .object({
       data_root: z.string().default(DEFAULT_DATA_ROOT),
       max_active_tasks: z.number().int().positive().default(2),
+      pump_fallback_ms: z.number().int().min(200).max(60_000).default(5000),
     })
     .prefault({}),
   models: z
@@ -91,6 +92,27 @@ const ConfigSchema = z.object({
       max_turn_duration_sec: z.number().int().positive().default(1200),
       stall_after_sec: z.number().int().positive().default(1800),
       interval_sec: z.number().int().positive().default(60),
+    })
+    .prefault({}),
+  watchdog: z
+    .object({
+      alert_channel: z.string().optional(),
+      alert_target: z.string().optional(),
+    })
+    .prefault({}),
+  delivery: z
+    .object({
+      max_retry_attempts: z.number().int().min(1).max(20).default(5),
+      base_retry_ms: z.number().int().min(500).max(60_000).default(2000),
+    })
+    .prefault({}),
+  retention: z
+    .object({
+      journal_days: z.number().int().min(1).default(30),
+      completed_task_days: z.number().int().min(1).default(30),
+      blob_days: z.number().int().min(1).default(30),
+      operation_log_days: z.number().int().min(1).default(14),
+      gc_interval_hours: z.number().int().min(0).default(6),
     })
     .prefault({}),
   console: z

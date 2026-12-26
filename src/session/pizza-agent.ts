@@ -17,10 +17,14 @@ import {
   executeRouterTool,
 } from "../llm/tools-router.js";
 import { submitResultCommand } from "../worker/commands.js";
+import { mcpCommand } from "../worker/mcp-command.js";
+import { subtaskCommand } from "../worker/subtask-command.js";
 import { validateWorkerTools } from "../worker/definition.js";
 import { validateToolArguments } from "../llm/tool-validation.js";
 import { workerCliGuard } from "./native-worker-tools.js";
 import type { ShellExecutor } from "../execution/backend/types.js";
+import type { McpManager } from "../mcp/manager.js";
+import type { RuntimeHooks } from "../runtime/hooks.js";
 
 type Pizza = typeof import("@tomsun28/pizza");
 let sdk: Promise<Pizza> | undefined;
@@ -156,6 +160,12 @@ export function createPizzaFacadeFactory(deps: {
     max_llm_calls?: number;
     tool_result_max_chars?: number;
   };
+  /** Optional MCP manager for Workers with `mcpServers`. */
+  mcp?: McpManager;
+  /** Optional governance / audit hooks for MCP & subtask commands. */
+  hooks?: RuntimeHooks;
+  /** Optional event-driven pump wake callback. */
+  onWake?: () => void;
   /** Host spawn for allowShell. Omitted from the session when shell is disabled. */
   shell: ShellExecutor;
 }): FacadeFactory {
@@ -197,6 +207,7 @@ export function createPizzaFacadeFactory(deps: {
           ? cfg.routerModel
           : cfg.workerModel;
       const runtimeApiKey = cfg.apiKey || "unused";
+      const thinkingLevel = cfg.thinkingLevel ?? "off";
       registry.registerProvider(cfg.provider, {
         baseUrl: cfg.baseUrl,
         apiKey: runtimeApiKey,
@@ -208,11 +219,16 @@ export function createPizzaFacadeFactory(deps: {
           {
             id: modelId,
             name: modelId,
-            reasoning: false,
+            reasoning: cfg.reasoning ?? false,
             input: ["text"],
-            contextWindow: 128000,
+            contextWindow: cfg.contextWindow ?? 128000,
             maxTokens: cfg.maxTokens ?? 8192,
-            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+            cost: {
+              input: cfg.inputCostPer1M ?? 0,
+              output: cfg.outputCostPer1M ?? 0,
+              cacheRead: 0,
+              cacheWrite: 0,
+            },
           },
         ],
       });
@@ -220,9 +236,9 @@ export function createPizzaFacadeFactory(deps: {
       const model = registry.find(cfg.provider, modelId);
       if (!model)
         throw new Error(`Model ${cfg.provider}/${modelId} unavailable`);
-      return model;
+      return { model, thinkingLevel };
     };
-    const model = resolveModel();
+    const { model, thinkingLevel: initialThinking } = resolveModel();
     const redact = (message: string) => deps.redact?.(message) ?? message;
     const chatTools = filterChatTools(
       isRouter ? ROUTER_CHAT_TOOLS : isWatchdog ? WATCHDOG_CHAT_TOOLS : [],
@@ -278,6 +294,37 @@ export function createPizzaFacadeFactory(deps: {
         sessionId: session.id,
         runId: () => activeRunId,
       })),
+      ...(deps.mcp && definition.mcpServers?.length
+        ? [
+            pizza.defineCliCommand(
+              mcpCommand({
+                mcp: deps.mcp,
+                store: deps.store,
+                taskId: owner,
+                actorId: task?.ownerId ?? null,
+                sessionId: session.id,
+                runId: () => activeRunId,
+                allowedServerIds: definition.mcpServers,
+              }),
+            ),
+          ]
+        : []),
+      ...(definition.canSpawnSubtasks
+        ? [
+            pizza.defineCliCommand(
+              subtaskCommand({
+                store: deps.store,
+                routerTools: deps.routerTools,
+                taskId: owner,
+                actorId: task?.ownerId ?? null,
+                sessionId: session.id,
+                runId: () => activeRunId,
+                hooks: deps.hooks,
+                onWake: deps.onWake,
+              }),
+            ),
+          ]
+        : []),
     ] : [];
 
     function guardTool(tool: ToolDefinition, beforeExecute?: (...args: Parameters<ToolDefinition["execute"]>) => void) {
@@ -368,7 +415,7 @@ export function createPizzaFacadeFactory(deps: {
         noContextFiles: true,
       },
       model,
-      thinkingLevel: "off",
+      thinkingLevel: initialThinking,
       tools,
       customTools: controlTools,
       safeModeDefault: false,
@@ -440,6 +487,10 @@ export function createPizzaFacadeFactory(deps: {
           break;
         }
         case "AGENT_MESSAGE_END": {
+          const usage = extractTokenUsage(payload.usage);
+          if (activeRunId && usage) {
+            deps.store.runs.addUsage(activeRunId, usage.input, usage.output);
+          }
           const text = contentText(payload.content);
           if (text)
             deps.events.emit({
@@ -511,8 +562,8 @@ export function createPizzaFacadeFactory(deps: {
           spec.systemPrompt ||
           (isRouter ? deps.routerSystemPrompt?.() : undefined) ||
           facade.systemPrompt;
-        const runModel = resolveModel();
-        facade.setModel(runModel, "off");
+        const { model: runModel, thinkingLevel } = resolveModel();
+        facade.setModel(runModel, thinkingLevel);
         activeRunId = active.id;
         tagging.beginRun(active.id);
         deps.events.emit({
@@ -646,6 +697,27 @@ function filterChatTools(
   const allowed = new Set(names);
   const selected = tools.filter((tool) => allowed.has(tool.function.name));
   return selected.length ? selected : tools;
+}
+
+function extractTokenUsage(
+  raw: unknown,
+): { input: number; output: number } | null {
+  if (!raw || typeof raw !== "object") return null;
+  const usage = raw as Record<string, unknown>;
+  const input = Number(
+    usage.input ?? usage.inputTokens ?? usage.input_tokens ?? 0,
+  );
+  const output = Number(
+    usage.output ?? usage.outputTokens ?? usage.output_tokens ?? 0,
+  );
+  if (!Number.isFinite(input) && !Number.isFinite(output)) return null;
+  const safeInput = Number.isFinite(input) ? Math.max(0, Math.trunc(input)) : 0;
+  const safeOutput = Number.isFinite(output)
+    ? Math.max(0, Math.trunc(output))
+    : 0;
+  return safeInput > 0 || safeOutput > 0
+    ? { input: safeInput, output: safeOutput }
+    : null;
 }
 
 function contentText(content: unknown): string {

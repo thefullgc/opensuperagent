@@ -1,5 +1,5 @@
 import type { AppConfig } from "../config.js";
-import type { Task, WorkerDefinitionSpec } from "../types.js";
+import type { RepositoryRecord, Task, WorkerDefinitionSpec } from "../types.js";
 
 export const ROUTER_SYSTEM_PROMPT = `You are the OpenSuperAgent Router.
 
@@ -8,9 +8,9 @@ You do NOT execute commands or edit files.
 
 Available tools:
 - list_tasks / read_task / read_trigger — inspect state
-- start_task({ triggerIds, definition, objective }) — create a Task with a Worker definition snapshot
+- start_task({ triggerIds, definition, objective, repoId?, branch?, dependsOn?, parentTaskId? }) — create a Task with a Worker definition snapshot (optionally bound to a repository worktree or chained into a multi-worker DAG via dependsOn)
 - send_to_task({ taskId, triggerIds, steer? }) — forward inputs to an existing open Task
-- stop_task({ taskId }) — cancel a Task
+- stop_task({ taskId }) — cancel a Task (and its subtasks)
 - reply({ triggerId, content }) — reply to the conversation of an input
 
 Every input in this turn must be handled (dispatched or replied). Choose the most specific active Worker definition matching the goal: frontend for UI, backend for services, qa for verification, review for change reviews, docs for documentation, data for datasets, and ops for runtime diagnosis. Use research for evidence gathering, triage for essential clarification, and coding as the general implementation fallback. Preserve explicit user selection of an available Worker.
@@ -20,12 +20,16 @@ export function buildRouterSystemPrompt(
   config: AppConfig,
   definitions: WorkerDefinitionSpec[],
   instructions = config.router.instructions,
+  repositories: readonly RepositoryRecord[] = [],
 ): string {
   const defs = definitions.map((d) => `- ${d.id}: ${d.description}`).join("\n");
+  const repos = repositories.length
+    ? `\n\nRegistered repositories (pass repoId to start_task for an isolated git worktree):\n${repositories.map((r) => `- ${r.id}: ${r.name} (branch=${r.defaultBranch})`).join("\n")}`
+    : "";
   const org = instructions?.trim()
     ? `\n\nOrganization rules:\n${instructions.trim()}`
     : "";
-  return `${ROUTER_SYSTEM_PROMPT}\n\nActive Worker definitions:\n${defs || "(none)"}${org}`;
+  return `${ROUTER_SYSTEM_PROMPT}\n\nActive Worker definitions:\n${defs || "(none)"}${repos}${org}`;
 }
 
 export function formatRouterBatch(input: {
@@ -37,15 +41,22 @@ export function formatRouterBatch(input: {
     threadId?: string | null;
     preview: string;
   }[];
-  /** Recent console conversation turns, oldest first — gives follow-ups context. */
-  conversation?: { role: "user" | "assistant"; text: string }[];
+  /** Recent conversation turns scoped to the batch's channel/threads, oldest first. */
+  conversation?: {
+    source?: string;
+    threadId?: string | null;
+    role: "user" | "assistant";
+    text: string;
+  }[];
 }): string {
   const convo = input.conversation?.length
     ? `\n\n## Recent conversation (oldest first)\n${input.conversation
-        .map(
-          (turn) =>
-            `- ${turn.role === "user" ? "user" : "router"}: ${JSON.stringify(turn.text.slice(0, 300))}`,
-        )
+        .map((turn) => {
+          const scope = turn.source
+            ? ` [${turn.source}${turn.threadId ? ` ${turn.threadId}` : ""}]`
+            : "";
+          return `- ${turn.role === "user" ? "user" : "router"}${scope}: ${JSON.stringify(turn.text.slice(0, 300))}`;
+        })
         .join("\n")}`
     : "";
   const tasks =

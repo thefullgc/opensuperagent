@@ -48,6 +48,24 @@ supervisor:
   stall_after_sec: 1800
   interval_sec: 60
 
+# Optional Watchdog alert delivery target (in addition to journal records).
+# watchdog:
+#   alert_channel: feishu
+#   alert_target: feishu:oc_xxx:p2p
+
+# Automatic retry with exponential backoff for explicit rate-limit / unavailable responses (429 / 503).
+delivery:
+  max_retry_attempts: 5
+  base_retry_ms: 2000
+
+# 24/7 data lifecycle retention & GC.
+retention:
+  journal_days: 30
+  completed_task_days: 30
+  blob_days: 30
+  operation_log_days: 14
+  gc_interval_hours: 6
+
 console:
   # host:port; use [::1]:7420 for IPv6 loopback
   listen: 127.0.0.1:7420

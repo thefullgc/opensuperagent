@@ -15,7 +15,7 @@ export class Adapters {
     this.github = new GithubAdapter(settings, store);
     this.feishu = new FeishuAdapter(settings, store);
     this.webhook = new WebhookAdapter(settings);
-    this.discord = new DiscordAdapter(settings);
-    this.telegram = new TelegramAdapter(settings);
+    this.discord = new DiscordAdapter(settings, store);
+    this.telegram = new TelegramAdapter(settings, store);
   }
 }

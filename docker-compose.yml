@@ -1,0 +1,20 @@
+services:
+  opensuperagent:
+    build: .
+    container_name: opensuperagent
+    restart: unless-stopped
+    ports:
+      - "7420:7420"
+    environment:
+      OPENSUPERAGENT_DATA_ROOT: /data
+      # Set a strong admin token when exposing beyond loopback:
+      # OPENSUPERAGENT_ADMIN_TOKEN: change-me
+      # Optional: skip interactive first-run wizard for headless deployments
+      # OPENSUPERAGENT_SETUP_SKIP: "1"
+    volumes:
+      - osa_data:/data
+      # Optional: mount a custom config.yaml
+      # - ./config.yaml:/data/config.yaml:ro
+
+volumes:
+  osa_data:

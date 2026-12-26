@@ -26,28 +26,118 @@ export class RouterLoop {
   ) {}
 
   /**
-   * Last few console turns (user inputs + router replies), oldest first.
-   * Fed into the batch prompt so conversational follow-ups have context.
+   * Recent turns (user inputs + router replies), oldest first, strictly scoped
+   * to the channel/thread(s) present in the current batch. Console history
+   * stays confined to console batches and never leaks into external channels,
+   * while external threads get their own prior turns for follow-up context.
    */
-  private recentConsoleConversation(limit = 12): { role: "user" | "assistant"; text: string }[] {
-    const userRows = rows<{ preview: string; created_at: string }>(
-      this.store.db
-        .prepare(
-          "SELECT preview, created_at FROM triggers WHERE source = 'console' ORDER BY created_at DESC, rowid DESC LIMIT ?",
-        )
-        .all(limit),
-    ).map((r) => ({ role: "user" as const, text: r.preview, at: r.created_at }));
-    const replyRows = rows<{ content: string; created_at: string }>(
-      this.store.db
-        .prepare(
-          "SELECT content, created_at FROM deliveries WHERE channel = 'console' ORDER BY created_at DESC, rowid DESC LIMIT ?",
-        )
-        .all(limit),
-    ).map((r) => ({ role: "assistant" as const, text: r.content, at: r.created_at }));
-    return [...userRows, ...replyRows]
-      .sort((a, b) => (a.at < b.at ? -1 : 1))
-      .slice(-limit)
-      .map(({ role, text }) => ({ role, text }));
+  private recentConversationFor(
+    items: { triggerId: string; source: string; threadId: string | null }[],
+    limit = 12,
+  ): {
+    source: string;
+    threadId: string | null;
+    role: "user" | "assistant";
+    text: string;
+  }[] {
+    const excludeIds = new Set(items.map((item) => item.triggerId));
+    const scopes = new Map<string, { source: string; threadId: string | null }>();
+    for (const item of items) {
+      if (item.source === "console") {
+        scopes.set("console", { source: "console", threadId: null });
+      } else if (item.threadId) {
+        scopes.set(`${item.source}:${item.threadId}`, {
+          source: item.source,
+          threadId: item.threadId,
+        });
+      }
+    }
+    if (scopes.size === 0) return [];
+
+    const turns: {
+      source: string;
+      threadId: string | null;
+      role: "user" | "assistant";
+      text: string;
+      at: string;
+    }[] = [];
+
+    for (const scope of scopes.values()) {
+      const userRows =
+        scope.source === "console"
+          ? rows<{
+              id: string;
+              thread_id: string | null;
+              preview: string;
+              created_at: string;
+            }>(
+              this.store.db
+                .prepare(
+                  "SELECT id, thread_id, preview, created_at FROM triggers WHERE source = 'console' ORDER BY created_at DESC, rowid DESC LIMIT ?",
+                )
+                .all(limit + excludeIds.size),
+            )
+          : rows<{
+              id: string;
+              thread_id: string | null;
+              preview: string;
+              created_at: string;
+            }>(
+              this.store.db
+                .prepare(
+                  "SELECT id, thread_id, preview, created_at FROM triggers WHERE source = ? AND thread_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?",
+                )
+                .all(scope.source, scope.threadId, limit + excludeIds.size),
+            );
+
+      const replyRows =
+        scope.source === "console"
+          ? rows<{ target: string; content: string; created_at: string }>(
+              this.store.db
+                .prepare(
+                  "SELECT target, content, created_at FROM deliveries WHERE channel = 'console' ORDER BY created_at DESC, rowid DESC LIMIT ?",
+                )
+                .all(limit),
+            )
+          : rows<{ target: string; content: string; created_at: string }>(
+              this.store.db
+                .prepare(
+                  "SELECT target, content, created_at FROM deliveries WHERE channel = ? AND target = ? ORDER BY created_at DESC, rowid DESC LIMIT ?",
+                )
+                .all(scope.source, scope.threadId, limit),
+            );
+
+      const scoped = [
+        ...userRows
+          .filter((r) => !excludeIds.has(r.id))
+          .map((r) => ({
+            source: scope.source,
+            threadId: r.thread_id,
+            role: "user" as const,
+            text: r.preview,
+            at: r.created_at,
+          })),
+        ...replyRows.map((r) => ({
+          source: scope.source,
+          threadId: r.target,
+          role: "assistant" as const,
+          text: r.content,
+          at: r.created_at,
+        })),
+      ]
+        .sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0))
+        .slice(-limit);
+      turns.push(...scoped);
+    }
+
+    return turns
+      .sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0))
+      .map(({ source, threadId, role, text }) => ({
+        source,
+        threadId,
+        role,
+        text,
+      }));
   }
 
   /**
@@ -133,7 +223,7 @@ export class RouterLoop {
         return formatRouterBatch({
           openTasks: this.store.tasks.listOpen(),
           items: enriched,
-          conversation: this.recentConsoleConversation(),
+          conversation: this.recentConversationFor(enriched),
         });
       });
       if (!batch) return false;

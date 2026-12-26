@@ -6,6 +6,11 @@ export interface LlmConfig {
   routerModel: string;
   workerModel: string;
   maxTokens?: number;
+  contextWindow?: number;
+  reasoning?: boolean;
+  thinkingLevel?: "off" | "low" | "medium" | "high";
+  inputCostPer1M?: number;
+  outputCostPer1M?: number;
 }
 
 export interface ChatTool {

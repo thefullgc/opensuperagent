@@ -37,7 +37,14 @@ export type DeliveryStatus =
   | "unknown";
 export type SubmitOutcome = "completed" | "failed" | "needs_input";
 
-export type SourceKind = "console" | "feishu" | "github" | "webhook" | "system";
+export type SourceKind =
+  | "console"
+  | "feishu"
+  | "github"
+  | "webhook"
+  | "discord"
+  | "telegram"
+  | "system";
 
 export interface ModelSelection {
   providerId: string;
@@ -59,6 +66,10 @@ export interface WorkerDefinitionSpec {
    * `model` as a routing profile.
    */
   modelSelection?: ModelSelection;
+  /** MCP server IDs mounted onto this Worker via the native `_mcp` CLI command. */
+  mcpServers?: string[];
+  /** When true, Worker may spawn & manage child subtasks via `_subtask`. */
+  canSpawnSubtasks?: boolean;
 }
 
 export interface Trigger {
@@ -107,6 +118,45 @@ export interface Task {
   branch: string | null;
   status: TaskStatus;
   result: TaskResult | null;
+  parentTaskId?: string | null;
+  repoId?: string | null;
+  metadata?: Record<string, unknown> | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type DependencyCondition = "completed" | "settled";
+
+export interface TaskDependency {
+  taskId: string;
+  dependsOnTaskId: string;
+  condition: DependencyCondition;
+  createdAt: string;
+}
+
+export type RepoAuthMode = "none" | "token" | "ssh";
+
+export interface RepositoryRecord {
+  id: string;
+  name: string;
+  url: string;
+  defaultBranch: string;
+  authMode: RepoAuthMode;
+  secretRef: string | null;
+  cachePath: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ScheduleRecord {
+  id: string;
+  cron: string;
+  objective: string;
+  enabled: boolean;
+  definition: string | null;
+  repoId: string | null;
+  lastFiredAt: string | null;
+  source: "config" | "db";
   createdAt: string;
   updatedAt: string;
 }
@@ -177,6 +227,9 @@ export interface Delivery {
   content: string;
   status: DeliveryStatus;
   externalMessageId: string | null;
+  attempts?: number;
+  nextRetryAt?: string | null;
+  lastError?: string | null;
   createdAt: string;
   updatedAt: string;
 }

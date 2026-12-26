@@ -55,6 +55,10 @@ export class DataPaths {
   blob(ref: string): string {
     return join(this.root, "blobs", ref);
   }
+
+  repoCache(repoId: string): string {
+    return join(this.root, "repos", `${repoId}.git`);
+  }
 }
 
 export const DATA_SUBDIRS = [

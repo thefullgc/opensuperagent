@@ -1,4 +1,5 @@
 import type { SettingsStore } from "../settings/store.js";
+import type { Store } from "../storage/index.js";
 import type { IngressInput } from "../types.js";
 import type { EventBus } from "../events/bus.js";
 import { channelFetch } from "./proxy.js";
@@ -56,7 +57,31 @@ export class TelegramConnection {
     private readonly settings: SettingsStore,
     private readonly accept: (input: IngressInput) => void,
     private readonly events: EventBus,
+    private readonly store?: Store,
   ) {}
+
+  private loadCursor(): number {
+    if (!this.store) return 0;
+    const row = this.store.db
+      .prepare(
+        "SELECT next_offset FROM telegram_poll_cursors WHERE instance_id = ?",
+      )
+      .get(this.instanceId) as { next_offset?: number } | undefined;
+    return Number(row?.next_offset ?? 0);
+  }
+
+  private saveCursor(nextOffset: number): void {
+    if (!this.store) return;
+    this.store.db
+      .prepare(
+        `INSERT INTO telegram_poll_cursors (instance_id, next_offset, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(instance_id) DO UPDATE SET
+           next_offset = MAX(telegram_poll_cursors.next_offset, excluded.next_offset),
+           updated_at = excluded.updated_at`,
+      )
+      .run(this.instanceId, nextOffset, new Date().toISOString());
+  }
 
   private config() {
     return this.settings.channel(this.instanceId)?.config as
@@ -85,7 +110,7 @@ export class TelegramConnection {
   start() {
     if (this.running) return;
     this.lastError = null;
-    this.offset = 0;
+    this.offset = this.loadCursor();
     const generation = ++this.generation;
     this.running = true;
     void this.pollLoop(generation);
@@ -137,9 +162,10 @@ export class TelegramConnection {
         failures = 0;
         this.lastError = null;
         for (const update of updates) {
-          this.offset = Math.max(this.offset, update.update_id + 1);
           if (!current()) break;
           this.handleUpdate(update);
+          this.offset = Math.max(this.offset, update.update_id + 1);
+          this.saveCursor(this.offset);
         }
       } catch (error) {
         if (!current()) return;
@@ -191,6 +217,7 @@ export class TelegramConnection {
       preview: text.slice(0, 200),
       payload: {
         text,
+        instanceId: this.instanceId,
         chatId,
         sender,
         messageId: String(msg.message_id),

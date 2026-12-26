@@ -10,6 +10,8 @@ import { DeliveryRepo } from "./repos/deliveries.js";
 import { CatalogRepo } from "./repos/catalog.js";
 import { ToolActionRepo } from "./repos/tool-actions.js";
 import { ThreadRepo } from "./repos/threads.js";
+import { RepositoryRepo } from "./repos/repositories.js";
+import { ScheduleRepo } from "./repos/schedules.js";
 
 export {
   openStateDb,
@@ -29,6 +31,8 @@ export class Store {
   readonly catalog: CatalogRepo;
   readonly toolActions: ToolActionRepo;
   readonly threads: ThreadRepo;
+  readonly repositories: RepositoryRepo;
+  readonly schedules: ScheduleRepo;
 
   constructor(readonly db: Db) {
     this.triggers = new TriggerRepo(db);
@@ -41,6 +45,8 @@ export class Store {
     this.deliveries = new DeliveryRepo(db);
     this.catalog = new CatalogRepo(db);
     this.toolActions = new ToolActionRepo(db);
+    this.repositories = new RepositoryRepo(db);
+    this.schedules = new ScheduleRepo(db);
   }
 
   static open(dbPath: string): Store {

@@ -5,6 +5,7 @@ import type { EventBus } from "../events/bus.js";
 import type { DataPaths } from "../paths.js";
 import type { SessionManager } from "../session/manager.js";
 import type { Store } from "../storage/index.js";
+import type { DeliveryService } from "../delivery/index.js";
 import type { InboxItem } from "../types.js";
 import { newId } from "../ids.js";
 
@@ -29,6 +30,7 @@ export function buildWatchdogSystemPrompt(instructions = ""): string {
 }
 
 interface WatchdogEvidence {
+  readonly kind?: "task" | "unknown_operation" | "unknown_delivery";
   readonly taskId: string;
   readonly status: string;
   readonly objective: string;
@@ -44,10 +46,12 @@ export class WatchdogLoop {
     private readonly paths: DataPaths,
     private readonly events: EventBus,
     private readonly config: AppConfig,
+    private readonly delivery?: DeliveryService,
   ) {}
 
   async tick(): Promise<boolean> {
     this.enqueueStalledTasks();
+    this.enqueueUnknownEntities();
 
     if (!this.sessions.isIdle(WATCHDOG_OWNER)) return false;
     if (this.store.inbox.listPending(WATCHDOG_OWNER).length === 0) return false;
@@ -71,12 +75,25 @@ export class WatchdogLoop {
         this.store.runs.transition(batch.run.id, "submitted", "completed");
       this.store.inbox.markDone(batch.items.map((item) => item.id));
     }
+    const diagnosis = this.events
+      .list(WATCHDOG_OWNER, 10)
+      .find((e) => e.kind === "assistant")?.summary;
     this.events.emit({
       scope: WATCHDOG_OWNER,
       kind: "watchdog_run",
       summary: `Watchdog diagnosis completed for ${batch.items.length} signal(s)`,
-      payload: { runId: batch.run.id },
+      payload: { runId: batch.run.id, diagnosis: diagnosis ?? null },
     });
+    const alertChannel = this.config.watchdog?.alert_channel;
+    const alertTarget = this.config.watchdog?.alert_target;
+    if (this.delivery && alertChannel && alertTarget) {
+      this.delivery.enqueue({
+        channel: alertChannel,
+        target: alertTarget,
+        content: `[Watchdog Alert] ${batch.items.length} stalled/anomalous signal(s) detected.${diagnosis ? `\n\n${diagnosis}` : ""}`,
+        idempotencyKey: `watchdog-alert:${batch.run.id}`,
+      });
+    }
     return true;
   }
 
@@ -86,11 +103,19 @@ export class WatchdogLoop {
     let queued = 0;
 
     for (const task of this.store.tasks.listOpen()) {
-      if (task.status !== "waiting") continue;
+      if (
+        task.status !== "waiting" &&
+        task.status !== "pending" &&
+        task.status !== "active"
+      )
+        continue;
       if (
         this.store.tasks.hasSubscription(task.id) &&
         !this.store.tasks.isExecutor(task.id)
       )
+        continue;
+      // Pending tasks waiting on upstream DAG dependencies are intentionally blocked.
+      if (task.status === "pending" && this.hasUnsatisfiedDependency(task.id))
         continue;
       const lastProgressAt = this.events.latestAt(task.id) ?? task.updatedAt;
       const ageMs = now - Date.parse(lastProgressAt);
@@ -100,6 +125,7 @@ export class WatchdogLoop {
       if (this.store.triggers.findByExternal(WATCHDOG_SOURCE, externalId)) continue;
 
       const evidence: WatchdogEvidence = {
+        kind: "task",
         taskId: task.id,
         status: task.status,
         objective: task.objective,
@@ -111,6 +137,111 @@ export class WatchdogLoop {
         `Task ${task.id} (${task.status}) has made no progress for ` +
         `${Math.round(ageMs / 1000)}s. Objective: ${task.objective}`;
 
+      this.store.transaction(() => {
+        const trigger = this.store.triggers.insert({
+          source: WATCHDOG_SOURCE,
+          externalId,
+          threadId: null,
+          actorId: WATCHDOG_OWNER,
+          payloadRef,
+          preview,
+          status: "routed",
+        });
+        this.store.inbox.insertOrGet({
+          target: WATCHDOG_OWNER,
+          triggerId: trigger.id,
+        });
+      });
+      this.events.emit({
+        scope: "system",
+        kind: "watchdog",
+        summary: preview.slice(0, 240),
+        payload: evidence,
+      });
+      queued += 1;
+    }
+    return queued;
+  }
+
+  private hasUnsatisfiedDependency(taskId: string): boolean {
+    const row = this.store.db
+      .prepare(
+        `SELECT 1 AS x
+         FROM task_dependencies d
+         JOIN tasks upstream ON upstream.id = d.depends_on_task_id
+         WHERE d.task_id = ?
+           AND (
+             (d.condition = 'completed' AND upstream.status != 'completed')
+             OR (d.condition = 'settled' AND upstream.status NOT IN ('completed', 'failed', 'cancelled'))
+           )
+         LIMIT 1`,
+      )
+      .get(taskId);
+    return !!row;
+  }
+
+  private enqueueUnknownEntities(): number {
+    const stallMs = this.config.supervisor.stall_after_sec * 1000;
+    const now = Date.now();
+    let queued = 0;
+
+    for (const op of this.store.operations.listUnknown()) {
+      const ageMs = now - Date.parse(op.updatedAt);
+      if (!Number.isFinite(ageMs) || ageMs <= stallMs) continue;
+      const externalId = `unknown-op:${op.id}`;
+      if (this.store.triggers.findByExternal(WATCHDOG_SOURCE, externalId)) continue;
+      const evidence: WatchdogEvidence = {
+        kind: "unknown_operation",
+        taskId: op.taskId,
+        status: "unknown_operation",
+        objective: `Operation ${op.id} (${op.cmd.slice(0, 100)}) requires manual confirmation`,
+        ageMs,
+        lastProgressAt: op.updatedAt,
+      };
+      const payloadRef = this.writeEvidence(evidence);
+      const preview = `Operation ${op.id} on Task ${op.taskId} has remained unknown for ${Math.round(ageMs / 1000)}s.`;
+      this.store.transaction(() => {
+        const trigger = this.store.triggers.insert({
+          source: WATCHDOG_SOURCE,
+          externalId,
+          threadId: null,
+          actorId: WATCHDOG_OWNER,
+          payloadRef,
+          preview,
+          status: "routed",
+        });
+        this.store.inbox.insertOrGet({
+          target: WATCHDOG_OWNER,
+          triggerId: trigger.id,
+        });
+      });
+      this.events.emit({
+        scope: "system",
+        kind: "watchdog",
+        summary: preview.slice(0, 240),
+        payload: evidence,
+      });
+      queued += 1;
+    }
+
+    const unknownDeliveries = this.store.db
+      .prepare("SELECT id, channel, target, updated_at FROM deliveries WHERE status = 'unknown'")
+      .all() as { id: string; channel: string; target: string; updated_at: string }[];
+    for (const dlv of unknownDeliveries) {
+      const ageMs = now - Date.parse(dlv.updated_at);
+      if (!Number.isFinite(ageMs) || ageMs <= stallMs) continue;
+      const externalId = `unknown-dlv:${dlv.id}`;
+      if (this.store.triggers.findByExternal(WATCHDOG_SOURCE, externalId)) continue;
+      const evidence: WatchdogEvidence = {
+        kind: "unknown_delivery",
+        taskId: dlv.id,
+        status: "unknown_delivery",
+        objective: `Delivery ${dlv.id} (${dlv.channel}:${dlv.target}) is blocking outbound messages`,
+        ageMs,
+        lastProgressAt: dlv.updated_at,
+      };
+      const payloadRef = this.writeEvidence(evidence);
+      const preview = `Delivery ${dlv.id} to ${dlv.channel}:${dlv.target} has remained unknown for ${Math.round(ageMs / 1000)}s.`;
       this.store.transaction(() => {
         const trigger = this.store.triggers.insert({
           source: WATCHDOG_SOURCE,
