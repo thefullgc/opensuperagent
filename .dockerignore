@@ -1,0 +1,13 @@
+**
+!package.json
+!package-lock.json
+!tsconfig.json
+!config.example.yaml
+!src/
+!scripts/
+!seed/
+!web/
+**/node_modules
+**/dist
+**/.env*
+**/*.tsbuildinfo
