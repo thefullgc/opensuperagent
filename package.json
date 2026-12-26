@@ -15,7 +15,7 @@
     "seed",
     "web/dist",
     "config.example.yaml",
-    "README.en.md",
+    "README.zh-CN.md",
     "resource"
   ],
   "bin": {

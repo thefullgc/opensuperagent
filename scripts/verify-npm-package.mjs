@@ -62,9 +62,9 @@ try {
     readFileSync(join(installed, "LICENSE"), "utf8"),
     /Version 2.0, January 2004/,
   );
-  assert.match(readFileSync(join(installed, "README.md"), "utf8"), /自部署平台/);
-  assert.ok(existsSync(join(installed, "README.en.md")));
-  assert.ok(existsSync(join(installed, "resource/flow.png")));
+  assert.match(readFileSync(join(installed, "README.md"), "utf8"), /self-hosted/);
+  assert.ok(existsSync(join(installed, "README.zh-CN.md")));
+  assert.ok(existsSync(join(installed, "resource/router.png")));
   const sdkVersion = project.dependencies[pizzaPackage];
   assert.match(sdkVersion, /^\d+\.\d+\.\d+$/);
   assert.equal(manifest.dependencies[pizzaPackage], sdkVersion);
