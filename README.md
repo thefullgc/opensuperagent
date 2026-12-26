@@ -26,7 +26,7 @@ cd opensuperagent
 docker compose up -d --build
 ```
 
-**使用预构建镜像**（GHCR 镜像发布后可用）
+**使用预构建镜像**（需 GHCR 镜像可用）
 
 ```sh
 docker run -d --name opensuperagent -p 127.0.0.1:7420:7420 \
@@ -86,10 +86,6 @@ opensuperagent skill import ./my-skill
 npm ci && npm ci --prefix web
 npm run dev -- serve   # 另一个终端跑 npm run dev:web
 ```
-
-### 发布
-
-推送与 `package.json` 版本匹配的稳定版标签（如 `v0.1.3`）会触发发布。CI 测试和两个平台的容器验证通过后，Actions 会向 GHCR 推送 Linux AMD64 和 ARM64 镜像（版本号和 `latest`），创建 GitHub Release，再调用 npm 发布流程。GHCR 使用仓库的 `GITHUB_TOKEN`，npm 使用 `NPM_TOKEN`。首次发布后如需匿名拉取，请将 GHCR 包设为公开。
 
 ## 许可证
 
