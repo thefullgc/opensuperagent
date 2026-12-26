@@ -101,6 +101,8 @@ describe("console read models", () => {
         [delivery.id],
       );
       assert.equal(flow.subscriptions[0]?.threadId, "shared-thread");
+      assert.deepEqual(view.messages("feishu").messages[0]?.replies.map(d => d.id), [delivery.id]);
+      assert.deepEqual(view.messages("github").messages[0]?.replies, []);
       assert.equal(view.messages("github").total, 1);
       assert.equal(
         view.messages("github").messages[0]?.routes[0]?.target,

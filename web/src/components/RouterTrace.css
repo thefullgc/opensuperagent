@@ -318,8 +318,8 @@
   opacity: 0;
   color: var(--route-accent);
 }
-.routing-worker-button:hover strong svg,
-.routing-worker-button:focus-visible strong svg {
+.routing-agent-button:hover strong svg,
+.routing-agent-button:focus-visible strong svg {
   opacity: 1;
 }
 .routing-target-copy small {
@@ -330,13 +330,13 @@
   font-size: 11px;
   line-height: 1.4;
 }
-.routing-worker-button {
+.routing-agent-button {
   border: 0;
   background: transparent;
   padding: 0;
   text-align: left;
 }
-.routing-worker-button:disabled {
+.routing-agent-button:disabled {
   cursor: default;
 }
 .routing-target.is-selected .routing-target-copy strong {
@@ -483,16 +483,6 @@
 .router-visual-page .page-heading {
   gap: 20px;
   flex-wrap: wrap;
-}
-.routing-page-controls select {
-  max-width: 340px;
-  min-height: 34px;
-  border: 1px solid #e1e5de;
-  border-radius: 7px;
-  padding: 0 9px;
-  background: #fff;
-  color: #68715e;
-  font-size: 11px;
 }
 .routing-error {
   margin-bottom: 14px;
@@ -736,7 +726,7 @@
   .routing-page-controls {
     width: 100%;
   }
-  .routing-page-controls select {
+  .routing-page-controls .ui-select {
     min-width: 0;
     flex: 1;
     max-width: none;

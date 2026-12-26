@@ -88,7 +88,7 @@ export interface ExecutionBackend {
   /**
    * 返回的工厂由 SessionManager 使用。
    * 单进程后端返回 createPizzaFacadeFactory。
-   * bwrap 在 Phase 2 对 Worker 返回 RPC 代理；Router / Watchdog 仍由进程内工厂创建。
+   * bwrap 在 Phase 2 对 Agent 返回 RPC 代理；Router / Watchdog 仍由进程内工厂创建。
    */
   facadeFactory(): FacadeFactory;
   /** 停掉一个 Task 名下的沙箱进程树。单进程后端杀自己跟踪的子进程。 */

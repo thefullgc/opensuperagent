@@ -114,7 +114,7 @@ export class Ingress {
       }
 
       // Executors get actionable inbox rows; observers get the same Thread
-      // event as a non-executable observation, never a pending Worker run.
+      // event as a non-executable observation, never a pending Agent run.
       const executors =
         decision.kind === "task"
           ? [decision.taskId]

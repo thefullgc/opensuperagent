@@ -369,4 +369,106 @@ CREATE TABLE IF NOT EXISTS repositories (
 );
 `,
   },
+  {
+    version: 10,
+    name: "010_automation_runs",
+    sql: `
+ALTER TABLE schedules ADD COLUMN notify_thread TEXT;
+CREATE TABLE schedule_runs (
+  trigger_id TEXT PRIMARY KEY REFERENCES triggers(id) ON DELETE CASCADE,
+  schedule_id TEXT NOT NULL,
+  repo_id TEXT,
+  notify_thread TEXT,
+  manual INTEGER NOT NULL,
+  fired_at TEXT NOT NULL,
+  error TEXT
+);
+CREATE INDEX schedule_run_history ON schedule_runs(schedule_id, fired_at DESC);
+CREATE INDEX tasks_by_origin ON tasks(origin_trigger_id);
+`,
+  },
+  {
+    version: 11,
+    name: "011_agent_delegation",
+    sql: `
+-- Archive the former prerequisites without releasing blocked work.
+UPDATE tasks SET metadata=json_set(COALESCE(metadata,'{}'), '$.priorPrerequisites',
+  (SELECT json_group_array(json_object('task',d.depends_on_task_id,'condition',d.condition))
+     FROM task_dependencies d WHERE d.task_id=tasks.id))
+WHERE id IN (SELECT task_id FROM task_dependencies);
+
+CREATE TEMP TABLE paused_legacy_tasks AS
+SELECT DISTINCT d.task_id AS id FROM task_dependencies d
+JOIN tasks child ON child.id=d.task_id
+JOIN tasks upstream ON upstream.id=d.depends_on_task_id
+WHERE child.status IN ('pending','waiting') AND (
+  (d.condition='completed' AND upstream.status!='completed') OR
+  (d.condition='settled' AND upstream.status NOT IN ('completed','failed','cancelled'))
+);
+UPDATE inbox SET status='cancelled' WHERE mode='execute' AND status='pending'
+  AND target IN (SELECT id FROM paused_legacy_tasks);
+UPDATE tasks SET status='waiting',
+  result=json_object('outcome','needs_input','notice','旧计划已暂停，请确认是否继续。',
+    'summary','Prerequisite scheduling was retired. Review prior work before resuming this task.'),
+  updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
+  WHERE id IN (SELECT id FROM paused_legacy_tasks);
+DROP TABLE paused_legacy_tasks;
+DROP TABLE task_dependencies;
+`,
+  },
+  {
+    version: 12,
+    name: "012_message_trace_indexes",
+    sql: `
+CREATE INDEX IF NOT EXISTS actions_by_run ON tool_actions(run_id, created_at);
+CREATE INDEX IF NOT EXISTS inbox_by_run ON inbox(run_id, created_at);
+CREATE INDEX IF NOT EXISTS inbox_by_trigger ON inbox(trigger_id, created_at);
+CREATE INDEX IF NOT EXISTS delivery_status ON deliveries(status, created_at);
+CREATE INDEX IF NOT EXISTS triggers_by_time ON triggers(created_at);
+CREATE INDEX IF NOT EXISTS triggers_by_source_time ON triggers(source, created_at);
+`,
+  },
+  {
+    version: 13,
+    name: "013_agent_definitions",
+    sql: `
+ALTER TABLE worker_definitions RENAME TO agent_definitions;
+
+-- Update only built-in profile identifiers. Leave provider models, custom
+-- profile IDs and the original task snapshots untouched.
+UPDATE agent_definitions
+SET spec = json_set(spec, '$.model', replace(json_extract(spec, '$.model'), 'worker', 'agent'))
+WHERE json_extract(spec, '$.model') IN ('worker', 'worker-fast', 'worker-strong');
+
+-- Match the full text of shipped templates so local edits always survive.
+UPDATE agent_definitions
+SET spec = json_set(spec, '$.systemPrompt', replace(json_extract(spec, '$.systemPrompt'), ' Worker', '智能体'))
+WHERE (id = 'triage' AND json_extract(spec, '$.systemPrompt') = '你是分诊 Worker。目标是快速判断：能否直接回答、需要调研、还是需要改代码。可通过 cli 的 _read/_skill 看少量上下文。不要大规模改文件。用 _submit_result：能答则 completed；缺信息则 needs_input；应改派则 failed 并在 summary 写明建议 definition。')
+   OR (id = 'research' AND json_extract(spec, '$.systemPrompt') IN (
+     '你是调研型 Worker。使用 Pizza 原生 cli 工具：_read 阅读文件，_skill 加载技能，普通只读命令如 cat、rg、ls、git log 收集事实。不要修改代码。完成后用 _submit_result 给出简短 notice 与结构化 summary。若需要改代码，在 summary 里建议改派 coding。',
+     '你是调研型 Worker。使用 Pizza 原生 cli 工具：_read 阅读文件，_skill 加载技能，普通只读命令如 cat、rg、ls、git log 收集事实。不要修改代码。完成后用 _submit_result 给出简短 notice 与结构化 summary。若需要改代码，在 summary 里建议改派 coding。
+
+探索纪律（必须遵守）：1) 先用 grep/rg 定位，再按需读取命中的行区间，禁止 cat 整个大文件；每条 shell 命令用 head/tail/sed -n 限制输出在 50 行以内。2) 禁止扫描 node_modules/、dist/、web/dist、.git/ 目录；需要确认第三方行为时最多抽查一个具体文件的具体行区间。3) 同一个问题最多用 2 种关键词组合搜索，仍无结果就在报告里写「未找到」并列出已搜关键词，不要换花样继续搜。4) LLM 调用预算有限：收集到足够证据后立刻收敛写报告，不要追求穷尽。5) 收到预算警告或上下文压缩提示时，立即停止探索，用已有信息提交结果——部分结论远优于无提交。'
+   ));
+
+UPDATE skill_files
+SET content = CAST(replace(CAST(content AS TEXT), ' Worker ', ' Agent ') AS BLOB)
+WHERE skill_name = 'requirements-clarification' AND path = 'SKILL.md'
+  AND CAST(content AS TEXT) = '---
+name: requirements-clarification
+description: 需求澄清：明确目标、约束、验收条件及必要的缺失信息。
+---
+
+# Requirements clarification
+
+1. Restate the desired outcome in concrete terms using the existing conversation and artifacts.
+2. Identify constraints and observable acceptance criteria; separate requirements from implementation choices.
+3. Resolve routine details with reversible assumptions. Ask only for information that materially changes scope or blocks progress.
+4. If clarification is essential, ask one concise question with context and a small set of useful choices.
+5. Recommend the most appropriate available Worker for implementation or research and state why.
+
+Deliver: a short implementation-ready brief, acceptance criteria and explicit remaining questions. Use needs_input only for a real unresolved dependency.
+';
+`,
+  },
 ];

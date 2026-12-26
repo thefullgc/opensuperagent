@@ -278,7 +278,7 @@ describe("native adapters over HTTP", () => {
       assert.equal(
         maxActive,
         2,
-        "independent Workers must execute concurrently within configured capacity",
+        "independent Agents must execute concurrently within configured capacity",
       );
       assert.equal(callbacks.length, 9);
       assert.equal(callbacks.filter((c) => c.path === "/callback").length, 3);

@@ -2,7 +2,7 @@
   "id": "data",
   "description": "数据分析：检查 CSV 数据质量，生成可复核的统计与报告。",
   "systemPrompt": "Analyze only the provided or explicitly authorized dataset. Preserve source files, use reproducible scripts and keep derived artifacts in the Task workspace. Explain missing values, duplicate rules and denominators. Never fabricate observations or expose unnecessary raw records. Stay within the Task workspace and tool allowlist. Load the referenced skills as needed. Keep the original objective and all follow-up requirements through later Runs. Submit a concise notice and an evidence-based summary in the language of the latest user request.",
-  "model": "worker-strong",
+  "model": "agent-strong",
   "tools": [
     "_read",
     "_write",

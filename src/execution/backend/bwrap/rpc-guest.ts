@@ -1,5 +1,6 @@
+import { mcpSpec, type ParsedMcpArgs, type mcpCommand } from "../../../agent/mcp-command.js";
 /**
- * Worker entry inside the long-lived bwrap child.
+ * Agent entry inside the long-lived bwrap child.
  * The API key is not in the environment, the spec, or any RPC payload.
  * Model calls go to the loopback forwarder, which splices to the host proxy.
  */
@@ -10,8 +11,8 @@ import { pathToFileURL } from "node:url";
 import { connect, createServer, type Socket } from "node:net";
 import type { EventEmitter } from "node:events";
 import type { CliToolInput, ToolDefinition, ToolsOptionEntry } from "@tomsun28/pizza";
-import { submitResultCommand } from "../../../worker/commands.js";
-import { workerCliGuard } from "../../../session/native-worker-tools.js";
+import { submitResultCommand } from "../../../agent/commands.js";
+import { skillGuide, agentCliGuard } from "../../../session/native-agent-tools.js";
 import { TaggingStore, type EventAppendInput } from "../../../session/tagging-store.js";
 import { validateToolArguments } from "../../../llm/tool-validation.js";
 import { assertGuestSpec, type GuestSpec } from "./guest-spec.js";
@@ -213,7 +214,7 @@ async function openFacade(spec: GuestSpec, model: PromptModel): Promise<GuestSes
   const pizza = await import("@tomsun28/pizza");
   mkdirSync(spec.agentDir, { recursive: true });
   const skills = pizza.loadSkillsFromDir({ dir: spec.skillsDir, source: "task" });
-  const checkCli = workerCliGuard(spec.workspace, skills.skills, spec.allowShell);
+  const checkCli = agentCliGuard(spec.workspace, skills.skills, spec.allowShell);
   const auth = pizza.AuthStorage.inMemory();
   const registry = pizza.ModelRegistry.inMemory(auth);
   registry.registerProvider(model.provider, {
@@ -242,6 +243,14 @@ async function openFacade(spec: GuestSpec, model: PromptModel): Promise<GuestSes
   const tools: ToolsOptionEntry[] = [
     ...(spec.tools as ToolsOptionEntry[]),
     ...(spec.allowShell ? ["shell" as const] : []),
+    ...(spec.mcpServers?.length ? [pizza.defineCliCommand({
+      ...mcpSpec(spec.mcpServers),
+      async execute(toolCallId: string, params: ParsedMcpArgs) {
+        if (!link || aborted || yielded) throw new Error("Run is no longer active");
+        return await link.request("task.app", { runId: activeRunId, toolCallId, params }, 310_000) as
+          Awaited<ReturnType<ReturnType<typeof mcpCommand>["execute"]>>;
+      },
+    })] : []),
     pizza.defineCliCommand(submitResultCommand({
       controls: {
         submitResult: async (input) => {
@@ -277,7 +286,7 @@ async function openFacade(spec: GuestSpec, model: PromptModel): Promise<GuestSes
       ? { operations: { exec: (command, workspace, options) => execShell(command, workspace, options) } }
       : undefined,
     resourceLoaderOptions: {
-      systemPrompt: spec.systemPrompt,
+      systemPrompt: spec.systemPrompt + (spec.tools.includes("_skill") ? skillGuide(skills.skills) : ""),
       noExtensions: true,
       noBuiltinExtensions: true,
       noSkills: true,
@@ -300,7 +309,7 @@ async function openFacade(spec: GuestSpec, model: PromptModel): Promise<GuestSes
   const cli = created.facade.getToolDefinition("cli");
   if (!cli?.resolve) {
     await created.facade.disposeAsync();
-    throw new Error("Pizza Worker CLI is unavailable");
+    throw new Error("Pizza Agent CLI is unavailable");
   }
   const resolve = cli.resolve;
   const execute = cli.execute;
@@ -341,11 +350,13 @@ async function openFacade(spec: GuestSpec, model: PromptModel): Promise<GuestSes
       return;
     }
     const summary = journalSummary(event.type, payload);
+    const command = (payload.details as {command?:{name:string;args:unknown}}|undefined)?.command;
+    const details = command?.name === "_skill" ? {command:{name:command.name,args:command.args}} : undefined;
     void link?.request("journal.emit", {
       scope: spec.taskId,
       kind,
       summary: summary.slice(0, 500),
-      payload: { runId: activeRunId, tool: payload.tool_name, isError: payload.is_error },
+      payload: { runId: activeRunId, tool: payload.tool_name, isError: payload.is_error, details },
     }).catch(() => undefined);
   });
   return {

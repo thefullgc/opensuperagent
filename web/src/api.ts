@@ -6,7 +6,7 @@ export type TaskStatus =
   | "completed"
   | "failed"
   | "cancelled";
-export interface WorkerDefinition {
+export interface AgentDefinition {
   id: string;
   description: string;
   systemPrompt: string;
@@ -21,7 +21,7 @@ export interface WorkerDefinition {
 export interface Task {
   id: string;
   objective: string;
-  definition: WorkerDefinition;
+  definition: AgentDefinition;
   originTriggerId: string;
   workspacePath: string;
   branch: string | null;
@@ -39,17 +39,6 @@ export interface Task {
   source: string;
   runCount: number;
 }
-export interface TaskDependency {
-  taskId: string;
-  dependsOnTaskId: string;
-  condition: "completed" | "settled";
-  createdAt: string;
-}
-export interface TaskDag {
-  rootTaskId: string;
-  tasks: Task[];
-  edges: TaskDependency[];
-}
 export interface RepositoryInfo {
   id: string;
   name: string;
@@ -63,12 +52,26 @@ export interface RepositoryInfo {
   updatedAt: string;
 }
 export interface ScheduleInfo {
+  nextRunAt?: string | null;
+  history?: {
+    triggerId: string;
+    manual: number;
+    firedAt: string;
+    taskId: string | null;
+    agent: string | null;
+    status: TaskStatus | "replied";
+    notice: string | null;
+    delivery: string | null;
+    notification: string | null;
+    notificationError: string | null;
+  }[];
   id: string;
   cron: string;
   objective: string;
   enabled: boolean;
   definition: string | null;
   repoId: string | null;
+  notifyThread: string | null;
   lastFiredAt: string | null;
   source: "config" | "db";
   createdAt: string;
@@ -130,7 +133,6 @@ export interface MetricsInfo {
     completed: number;
     failed: number;
     cancelled: number;
-    blockedByDag: number;
     subtasks: number;
   };
   mcp: {
@@ -183,6 +185,7 @@ export type ChannelLiveStatus = {
 };
 
 export type ChatEntry = {
+  routing?: string | null;
   id: string;
   role: "user" | "assistant";
   text: string;
@@ -242,8 +245,9 @@ export interface RouterTrace extends Omit<Run, "actions"> {
   journal: JournalEvent[];
 }
 export interface Overview {
+  inactiveDefinitions: AgentDefinition[];
   tasks: Task[];
-  definitions: WorkerDefinition[];
+  definitions: AgentDefinition[];
   skills: Skill[];
   sources: Source[];
   router: {
@@ -265,7 +269,20 @@ export interface Overview {
     capacity: number;
     runs: number;
     messages: number;
+    schedules: number;
+    enabledSchedules: number;
+    deliveryIssues: number;
+    pendingDeliveries: number;
   };
+}
+export interface DeliveryIssue {
+  id: string;
+  channel: string;
+  target: string;
+  content: string;
+  status: "unknown" | "failed";
+  lastError: string | null;
+  updatedAt: string;
 }
 export interface InboundMessage {
   id: string;
@@ -276,7 +293,9 @@ export interface InboundMessage {
   actorId: string | null;
   externalId: string;
   createdAt: string;
+  replies: { id: string; status: string; createdAt: string; kind: string }[];
   routes: {
+    mode: string;
     target: string;
     status: string;
     runId: string | null;
@@ -306,9 +325,6 @@ export interface TaskFlow {
     createdAt: string;
   }[];
   subtasks?: Task[];
-  dependencies?: TaskDependency[];
-  dependents?: TaskDependency[];
-  dag?: TaskDag | null;
 }
 export interface HealthQueue {
   pending: number;
@@ -318,14 +334,14 @@ export interface HealthInfo {
   status: "ok" | "degraded" | "attention" | "unconfigured";
   queues: {
     router: HealthQueue;
-    workers: HealthQueue;
+    agents: HealthQueue;
     deliveries: HealthQueue;
   };
   errors: {
     lastHour: number;
     recent: { scope: string; summary: string; createdAt: string }[];
   };
-  routing: { router: string | null; worker: string | null };
+  routing: { router: string | null; agent: string | null };
 }
 export interface SystemInfo {
   version?: string;
@@ -395,7 +411,7 @@ export interface ModelSelection {
 }
 export interface ModelRouting {
   router: ModelSelection | null;
-  worker: ModelSelection | null;
+  agent: ModelSelection | null;
   profiles: Record<string, ModelSelection>;
 }
 export interface RuntimeSettings {
@@ -458,10 +474,10 @@ export const api = {
   authMe: () => req<{ owner: { username: string; createdAt: string } | null }>("/api/auth/me"),
   seedCatalog: () =>
     req<{
-      definitions: { id: string; description: string; skills: string[] }[];
+      definitions: { id: string; description: string; skills: string[]; shell: boolean; delegate: boolean }[];
       skills: { name: string; description: string }[];
     }>("/api/seed/catalog"),
-  importSeed: (selection: { definitions?: string[]; skills?: string[] }) =>
+  importSeed: (selection: { definitions?: string[]; skills?: string[]; onlyMissing?: boolean }) =>
     req<{ definitions: string[]; skills: string[] }>("/api/seed/catalog", {
       method: "POST",
       body: JSON.stringify(selection),
@@ -475,6 +491,9 @@ export const api = {
   saveProvider: (
     provider: Omit<ProviderConfig, "apiKeyConfigured"> & {
       apiKey: string;
+      initialModels?: { router: string; agent: string };
+      clearApiKey?: boolean;
+      createOnly?: boolean;
     },
   ) =>
     req<RuntimeSettings>("/api/settings/providers", {
@@ -492,17 +511,17 @@ export const api = {
     }),
   saveDefinition: (
     id: string,
-    definition: Omit<WorkerDefinition, "id" | "modelSelection"> & {
+    definition: Omit<AgentDefinition, "id" | "modelSelection"> & {
       modelSelection?: { providerId: string; model: string } | null;
     },
   ) =>
-    req<{ definitions: WorkerDefinition[] }>(
+    req<{ definitions: AgentDefinition[] }>(
       `/api/definitions/${encodeURIComponent(id)}`,
       { method: "PUT", body: JSON.stringify(definition) },
     ),
   skillDetail: (name: string) =>
     req<SkillDetail>(`/api/skills/${encodeURIComponent(name)}`),
-  saveSkill: (name: string, skill: { description: string; body: string }) =>
+  saveSkill: (name: string, skill: { description: string; body: string; agentIds?: string[] }) =>
     req<{ skills: Skill[] }>(`/api/skills/${encodeURIComponent(name)}`, {
       method: "PUT",
       body: JSON.stringify(skill),
@@ -512,7 +531,7 @@ export const api = {
       method: "DELETE",
     }),
   deleteDefinition: (id: string) =>
-    req<{ definitions: WorkerDefinition[] }>(
+    req<{ definitions: AgentDefinition[] }>(
       `/api/definitions/${encodeURIComponent(id)}`,
       { method: "DELETE" },
     ),
@@ -563,15 +582,23 @@ export const api = {
     }>(`/api/settings/adapters/${id}/test`, { method: "POST", body: "{}" }),
   overview: () => req<Overview>("/api/overview"),
   routerTrace: (id: string, signal?: AbortSignal) => req<RouterTrace>(`/api/router/runs/${encodeURIComponent(id)}`, { signal }),
+  changes: (id: string) =>
+    req<{ status: string; diff: string; base: string }>(`/api/tasks/${encodeURIComponent(id)}/changes`),
   flow: (id: string) =>
     req<TaskFlow>(`/api/tasks/${encodeURIComponent(id)}/flow`),
   skill: (name: string) =>
     req<SkillDetail>(`/api/skills/${encodeURIComponent(name)}`),
-  messages: (source = "", offset = 0) =>
+  deliveryIssues: (offset = 0) =>
+    req<{ deliveries: DeliveryIssue[] }>(`/api/deliveries/issues?offset=${offset}`),
+  retryDelivery: (id: string, updatedAt: string) =>
+    req(`/api/deliveries/${encodeURIComponent(id)}/retry`, {
+      method: "POST", body: JSON.stringify({ updatedAt }),
+    }),
+  messages: (source = "", offset = 0, search = "") =>
     req<{
       total: number;
       messages: InboundMessage[];
-    }>(`/api/messages?source=${encodeURIComponent(source)}&offset=${offset}`),
+    }>(`/api/messages?source=${encodeURIComponent(source)}&offset=${offset}&q=${encodeURIComponent(search)}`),
   feishuStatus: () =>
     req<FeishuConnectionStatus>("/api/settings/adapters/feishu/status"),
   channels: () =>
@@ -631,8 +658,8 @@ export const api = {
     req<{ entries: ChatEntry[]; routerActive: boolean }>(
       `/api/console/chat?offset=${offset}`,
     ),
-  createTask: (text: string) =>
-    req("/api/tasks", { method: "POST", body: JSON.stringify({ text }) }),
+  createTask: (text: string, definition?: string) =>
+    req("/api/tasks", { method: "POST", body: JSON.stringify({ text, definition }) }),
   routerMessage: (text: string) =>
     req("/api/router/messages", {
       method: "POST",
@@ -648,7 +675,6 @@ export const api = {
   system: () => req<SystemInfo>("/api/system"),
   metrics: () => req<MetricsInfo>("/api/metrics"),
   runGc: () => req<RetentionReport>("/api/system/gc", { method: "POST", body: "{}" }),
-  taskDag: (id: string) => req<TaskDag>(`/api/tasks/${encodeURIComponent(id)}/dag`),
   repos: () => req<{ repositories: RepositoryInfo[] }>("/api/repos"),
   saveRepo: (
     id: string,
@@ -671,10 +697,11 @@ export const api = {
       `/api/repos/${encodeURIComponent(id)}/sync`,
       { method: "POST", body: "{}" },
     ),
-  schedules: () => req<{ schedules: ScheduleInfo[] }>("/api/schedules"),
+  schedules: () => req<{ schedules: ScheduleInfo[]; targets: { id: string; source: string }[]; ready: boolean }>("/api/schedules"),
   saveSchedule: (
     id: string,
     input: {
+      notifyThread?: string | null;
       cron: string;
       objective: string;
       enabled: boolean;
@@ -713,6 +740,7 @@ export const api = {
       headers?: Record<string, string>;
       timeoutMs?: number;
       allowedTools?: string[];
+      agentIds?: string[];
     },
   ) =>
     req<{ servers: McpServerInfo[]; status: McpServerLiveStatus[] }>(

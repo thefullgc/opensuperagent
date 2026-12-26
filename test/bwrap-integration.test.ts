@@ -18,6 +18,24 @@ import { DataPaths } from "../src/paths.js";
 import type { RunStatus, Task } from "../src/types.js";
 import { eventually } from "./helpers/harness.js";
 
+function isReaped(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ESRCH") return true;
+    throw error;
+  }
+}
+
+function waitForTeardown(cgroup: string, pids: number[] = []) {
+  // Linux drops zombies from cgroup.procs before their parents reap them.
+  return eventually(() =>
+    readFileSync(join(cgroup, "cgroup.procs"), "utf8").trim() === "" &&
+    pids.every(isReaped),
+  );
+}
+
 // The default npm test run does not set this. The Linux CI job does, and then
 // a missing bwrap or a failed user-namespace trial fails the test.
 if (process.env.OPENSUPERAGENT_BWRAP_INTEGRATION === "1") {
@@ -114,10 +132,7 @@ if (process.env.OPENSUPERAGENT_BWRAP_INTEGRATION === "1") {
       assert.ok(cgroup, "task cgroup was not created");
       abort.abort();
       await assert.rejects(pending, /aborted/);
-      await eventually(() => {
-        const procs = readFileSync(join(cgroup, "cgroup.procs"), "utf8").trim();
-        return procs === "";
-      });
+      await waitForTeardown(cgroup);
 
       const readyScope = join(workspace, "ready-scope");
       let scopePid = 0;
@@ -135,11 +150,7 @@ if (process.env.OPENSUPERAGENT_BWRAP_INTEGRATION === "1") {
       assert.ok(scopePid > 0);
       await backend.killScope("task_bwrap", "stop");
       await assert.rejects(pendingScope, /aborted/);
-      await eventually(() => {
-        const procs = readFileSync(join(cgroup, "cgroup.procs"), "utf8").trim();
-        return procs === "";
-      });
-      assert.throws(() => process.kill(scopePid, 0));
+      await waitForTeardown(cgroup, [scopePid]);
     } finally {
       if (previous === undefined) delete process.env.OSA_TEST_SECRET;
       else process.env.OSA_TEST_SECRET = previous;
@@ -148,7 +159,7 @@ if (process.env.OPENSUPERAGENT_BWRAP_INTEGRATION === "1") {
     }
   });
 
-  it("runs a worker prompt in a session child and tears the cgroup down", { timeout: 120_000 }, async () => {
+  it("runs an agent prompt in a session child and tears the cgroup down", { timeout: 120_000 }, async () => {
     assert.equal(process.platform, "linux");
     const root = mkdtempSync(join(tmpdir(), "osa-bwrap-session-"));
     const workspace = join(root, "work");
@@ -196,7 +207,7 @@ if (process.env.OPENSUPERAGENT_BWRAP_INTEGRATION === "1") {
             id: taskId,
             workspacePath: workspace,
             definition: {
-              id: "worker",
+              id: "agent",
               description: "session",
               systemPrompt: "Reply with the single word done.",
               model: "stub-model",
@@ -218,7 +229,7 @@ if (process.env.OPENSUPERAGENT_BWRAP_INTEGRATION === "1") {
       },
       paths: new DataPaths(root),
       routerTools: {},
-      workerControls: { submitResult() { return { ok: false, reason: "not used" }; } },
+      agentControls: { submitResult() { return { ok: false, reason: "not used" }; } },
       events: { emit() { return { id: "evt", scope: taskId, kind: "x", summary: "", payload: null, createdAt: "" }; } },
       resolveModel: () => ({
         provider: "stub",
@@ -226,7 +237,7 @@ if (process.env.OPENSUPERAGENT_BWRAP_INTEGRATION === "1") {
         baseUrl: `http://127.0.0.1:${address.port}/v1`,
         apiKey: secret,
         routerModel: "stub-model",
-        workerModel: "stub-model",
+        agentModel: "stub-model",
         maxTokens: 64,
       }),
       redact: (message: string) => message.split(secret).join("[REDACTED]"),
@@ -263,7 +274,8 @@ if (process.env.OPENSUPERAGENT_BWRAP_INTEGRATION === "1") {
       const procs = readFileSync(join(cgroup, "cgroup.procs"), "utf8")
         .split("\n")
         .map((line) => line.trim())
-        .filter(Boolean);
+        .filter(Boolean)
+        .map(Number);
       assert.ok(procs.length > 0, "session child was not in the cgroup");
       for (const pid of procs) {
         const env = readFileSync(`/proc/${pid}/environ`);
@@ -272,8 +284,7 @@ if (process.env.OPENSUPERAGENT_BWRAP_INTEGRATION === "1") {
       }
       await handle.abort("stop");
       await backend.killScope(taskId, "stop");
-      await eventually(() => readFileSync(join(cgroup, "cgroup.procs"), "utf8").trim() === "");
-      for (const pid of procs) assert.throws(() => process.kill(Number(pid), 0));
+      await waitForTeardown(cgroup, procs);
     } finally {
       await backend.close();
       await new Promise<void>((resolve) => stub.close(() => resolve()));

@@ -1,15 +1,10 @@
+import { Checkbox } from "@/components/ui/checkbox";
 import { t as tr, useLocale } from "../i18n";
 import { useEffect, useState, type FormEvent } from "react";
-import { FloppyDiskIcon, BooksIcon } from "@phosphor-icons/react";
-import { api } from "../api";
-import { Button } from "./ui/button";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from "./ui/dialog";
+import { BooksIcon } from "@phosphor-icons/react";
+import { api, type Overview } from "../api";
+
+import { EditorDialog } from "@/components/ui/editor-dialog";
 
 type Draft = {
   name: string;
@@ -18,20 +13,34 @@ type Draft = {
 };
 
 export function SkillEditor({
+  existingNames,
   skill,
+  definitions,
   open,
   onOpenChange,
   onSaved,
 }: {
+  existingNames: string[];
   /** Null creates a new skill; otherwise the skill name to edit. */
   skill: string | null;
+  definitions: Overview["definitions"];
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onSaved: () => void;
 }) {
   useLocale();
   const editing = skill != null;
-  const [draft, setDraft] = useState<Draft>({ name: "", description: "", body: "" });
+  const [assigned, setAssigned] = useState<string[]>();
+  const agents =
+    assigned ??
+    definitions
+      .filter((d) => skill && d.skills.includes(skill))
+      .map((d) => d.id);
+  const [draft, setDraft] = useState<Draft>({
+    name: "",
+    description: "",
+    body: "",
+  });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -39,6 +48,7 @@ export function SkillEditor({
   useEffect(() => {
     if (!open) return;
     setError("");
+    setAssigned(undefined);
     setDraft({ name: skill ?? "", description: "", body: "" });
     if (!skill) return;
     setLoading(true);
@@ -59,12 +69,17 @@ export function SkillEditor({
 
   const save = async (event: FormEvent) => {
     event.preventDefault();
+    if (!editing && existingNames.includes(draft.name.trim())) {
+      setError(tr("ui.duplicateSkill"));
+      return;
+    }
     setBusy(true);
     setError("");
     try {
       await api.saveSkill(draft.name.trim(), {
         description: draft.description.trim(),
         body: draft.body,
+        agentIds: assigned,
       });
       onOpenChange(false);
       onSaved();
@@ -76,64 +91,69 @@ export function SkillEditor({
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="worker-editor">
-        <DialogHeader>
-          <DialogTitle>
-            <BooksIcon size={18} />
-            {editing ? tr("skills.editTitle") : tr("skills.createTitle")}
-          </DialogTitle>
-          <DialogDescription>{tr("skills.editorBody")}</DialogDescription>
-        </DialogHeader>
-        {loading ? (
-          <div className="loading-state">{tr("shell.loading")}</div>
-        ) : (
-          <form className="settings-form" onSubmit={save}>
-            {error && <div className="error-banner">{error}</div>}
-            <label>
-              {tr("skills.field.name")}
-              <small>{tr("skills.field.nameHint")}</small>
-              <input
-                required
-                maxLength={80}
-                pattern="[a-zA-Z0-9_-]+"
-                disabled={editing}
-                value={draft.name}
-                onChange={(e) => setDraft({ ...draft, name: e.target.value })}
-              />
-            </label>
-            <label>
-              {tr("skills.field.description")}
-              <small>{tr("skills.field.descriptionHint")}</small>
-              <input
-                required
-                maxLength={2000}
-                value={draft.description}
-                onChange={(e) => setDraft({ ...draft, description: e.target.value })}
-              />
-            </label>
-            <label>
-              {tr("skills.field.body")}
-              <small>{tr("skills.field.bodyHint")}</small>
-              <textarea
-                rows={12}
-                value={draft.body}
-                onChange={(e) => setDraft({ ...draft, body: e.target.value })}
-                placeholder={tr("skills.field.bodyPlaceholder")}
-              />
-            </label>
-            <div className="dialog-actions">
-              <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
-                {tr("shell.cancel")}
-              </Button>
-              <Button type="submit" disabled={busy}>
-                <FloppyDiskIcon />
-                {busy ? tr("common.saving") : tr("skills.save")}
-              </Button>
-            </div>
-          </form>
-        )}
-      </DialogContent>
-    </Dialog>
+    <EditorDialog
+      open={open}
+      close={() => onOpenChange(false)}
+      title={editing ? tr("skills.editTitle") : tr("skills.createTitle")}
+      icon={<BooksIcon size={21} />}
+      description={tr("skills.editorBody")}
+      busy={busy}
+      loading={loading}
+      error={error}
+      onSubmit={save}
+      saveLabel={tr("skills.save")}
+    >
+      <label>
+        {tr("skills.field.name")}
+        <small>{tr("skills.field.nameHint")}</small>
+        <input
+          required
+          maxLength={80}
+          pattern="[a-zA-Z0-9_\-]+"
+          disabled={editing}
+          value={draft.name}
+          onChange={(e) => setDraft({ ...draft, name: e.target.value })}
+        />
+      </label>
+      <label>
+        {tr("skills.field.description")}
+        <small>{tr("skills.field.descriptionHint")}</small>
+        <input
+          required
+          maxLength={2000}
+          value={draft.description}
+          onChange={(e) => setDraft({ ...draft, description: e.target.value })}
+        />
+      </label>
+      <label>
+        {tr("skills.field.body")}
+        <small>{tr("skills.field.bodyHint")}</small>
+        <textarea
+          rows={12}
+          value={draft.body}
+          onChange={(e) => setDraft({ ...draft, body: e.target.value })}
+          placeholder={tr("skills.field.bodyPlaceholder")}
+        />
+      </label>
+      <fieldset className="agent-checks">
+        <legend>{tr("agents.mount")}</legend>
+        {!definitions.length && <small>{tr("ui.noAgents")}</small>}
+        {definitions.map((d) => (
+          <label className="check-row" key={d.id}>
+            <Checkbox
+              checked={agents.includes(d.id)}
+              onChange={(e) =>
+                setAssigned(
+                  e.target.checked
+                    ? [...agents, d.id]
+                    : agents.filter((id) => id !== d.id),
+                )
+              }
+            />
+            {d.id}
+          </label>
+        ))}
+      </fieldset>
+    </EditorDialog>
   );
 }

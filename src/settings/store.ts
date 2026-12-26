@@ -13,6 +13,8 @@ import { dirname, join } from "node:path";
 import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import type { LlmConfig } from "../llm/types.js";
+import { providerRoot } from "../llm/endpoint.js";
+import { agentProfile } from "../agent/definition.js";
 
 const httpUrl = z
   .string()
@@ -33,7 +35,12 @@ const httpUrl = z
     }
   }, "Use an HTTP(S) URL without credentials, query or fragment")
   .transform((s) => s.replace(/\/+$/, ""));
+const modelName = z.string().trim().min(1).max(200);
 const names = z.array(z.string().trim().min(1).max(200)).max(200);
+export const providerEndpoint = httpUrl.refine(
+  (url) => !/\/(chat\/completions|messages|models)$/i.test(url),
+  "Use a base URL without the model or completion endpoint",
+);
 export const ModelMetaSchema = z.object({
   contextWindow: z.number().int().min(1024).max(10_000_000).optional(),
   maxTokens: z.number().int().min(64).max(262_144).optional(),
@@ -51,11 +58,18 @@ export const ProviderSchema = z.object({
     .default("openai-compatible"),
   baseUrl: httpUrl,
   apiKey: z.string().max(4096).default(""),
-  models: names.default([]),
+  models: z.array(modelName).max(200).transform((items) => [...new Set(items)]).default([]),
   maxTokens: z.number().int().min(64).max(262144).default(8192),
   modelConfigs: z.record(z.string(), ModelMetaSchema).default({}),
 });
 export type Provider = z.infer<typeof ProviderSchema>;
+const ProviderWrite = ProviderSchema.extend({
+  baseUrl: providerEndpoint,
+  modelConfigs: ProviderSchema.shape.modelConfigs.unwrap().optional(),
+  clearApiKey: z.boolean().optional(),
+  createOnly: z.boolean().optional(),
+  initialModels: z.object({ router: modelName, agent: modelName }).optional(),
+});
 
 export const McpServerSchema = z.object({
   id: z.string().regex(/^[a-zA-Z0-9_-]{1,60}$/),
@@ -76,11 +90,23 @@ const selection = z.object({
   providerId: z.string(),
   model: z.string().trim().min(1).max(200),
 });
-export const RoutingSchema = z.object({
+export const RoutingSchema = z.preprocess((input) => {
+  if (input && typeof input === "object" && "worker" in input && !("agent" in input))
+    return { ...input, agent: input.worker };
+  return input;
+}, z.object({
   router: selection.nullable(),
-  worker: selection.nullable(),
-  profiles: z.record(z.string(), selection).default({}),
-});
+  agent: selection.nullable(),
+  profiles: z.record(z.string(), selection).default({}).transform((profiles) => {
+    for (const name of Object.keys(profiles)) {
+      const key = agentProfile(name);
+      if (key === name) continue;
+      profiles[key] ??= profiles[name]!;
+      delete profiles[name];
+    }
+    return profiles;
+  }),
+}));
 export type ModelRouting = z.infer<typeof RoutingSchema>;
 const GithubSchema = z.object({
   receiveMode: z.enum(["webhook", "polling"]).default("webhook"),
@@ -90,6 +116,7 @@ const GithubSchema = z.object({
   webhookSecret: z.string().max(4096).default(""),
   repos: names.default([]),
   actors: names.default([]),
+  autoReviewRepos: names.default([]),
   botLogin: z.string().max(200).default(""),
   mention: z.string().min(1).max(100).default("@opensuperagent"),
 });
@@ -103,6 +130,7 @@ const FeishuSchema = z.object({
   encryptKey: z.string().max(4096).default(""),
   chats: names.default([]),
   actors: names.default([]),
+  acknowledgeTasks: z.boolean().default(false),
   botOpenId: z.string().max(200).default(""),
 });
 const WebhookSchema = z.object({
@@ -164,15 +192,16 @@ const SessionSchema = z.object({
   createdAt: z.string(),
   expiresAt: z.string(),
 });
+const setupStep = (step: string) => step === "workers" ? "agents" : step;
 const SetupSchema = z.object({
   completed: z.boolean().default(false),
-  skipped: z.array(z.string()).default([]),
+  skipped: z.array(z.string().transform(setupStep)).default([]),
 });
 const Schema = z.object({
   version: z.literal(1).default(1),
   revision: z.number().int().default(0),
   providers: z.array(ProviderSchema).default([]),
-  routing: RoutingSchema.default({ router: null, worker: null, profiles: {} }),
+  routing: RoutingSchema.default({ router: null, agent: null, profiles: {} }),
   adapters: AdaptersSchema.prefault({}),
   channels: z.array(ChannelInstanceSchema).default([]),
   mcpServers: z.array(McpServerSchema).default([]),
@@ -216,14 +245,14 @@ export class SettingsStore {
         protocol: legacy.protocol ?? "openai-compatible",
         baseUrl: legacy.baseUrl,
         apiKey: legacy.apiKey,
-        models: [...new Set([legacy.routerModel, legacy.workerModel])],
+        models: [...new Set([legacy.routerModel, legacy.agentModel])],
         maxTokens: legacy.maxTokens,
       });
       const next = structuredClone(this.state);
       next.providers = [provider];
       next.routing = {
         router: { providerId: provider.id, model: legacy.routerModel },
-        worker: { providerId: provider.id, model: legacy.workerModel },
+        agent: { providerId: provider.id, model: legacy.agentModel },
         profiles: {},
       };
       this.commit(next);
@@ -323,13 +352,22 @@ export class SettingsStore {
     const next = structuredClone(this.state);
     const index = next.mcpServers.findIndex((s) => s.id === parsed.id);
     const existing = index >= 0 ? next.mcpServers[index]! : null;
-    // Preserve stored secret values when empty strings are submitted for existing keys.
+    // Only carry credentials forward to the same destination.
+    const destinationChanged = existing && (
+      existing.transport !== parsed.transport ||
+      (parsed.transport === "http"
+        ? existing.url !== parsed.url
+        : existing.command !== parsed.command ||
+          JSON.stringify(existing.args) !== JSON.stringify(parsed.args))
+    );
     const mergeSecretMap = (
       incoming: Record<string, string>,
       prior: Record<string, string> | undefined,
     ) => {
-      const merged: Record<string, string> = {};
+      const merged: Record<string, string> = Object.create(null);
       for (const [k, v] of Object.entries(incoming)) {
+        if (destinationChanged && v === "" && prior?.[k])
+          throw new SettingsError("Re-enter credentials for the new MCP destination");
         merged[k] = v === "" && prior?.[k] ? prior[k]! : v;
       }
       return merged;
@@ -384,7 +422,7 @@ export class SettingsStore {
     return structuredClone(this.state.routing);
   }
   get ready(): boolean {
-    return !!this.state.routing.router && !!this.state.routing.worker;
+    return !!this.state.routing.router && !!this.state.routing.agent;
   }
   snapshot() {
     const adapters = structuredClone(this.state.adapters) as unknown as Record<
@@ -439,18 +477,40 @@ export class SettingsStore {
     if (!p) throw new SettingsError("Provider not found", 404);
     return structuredClone(p);
   }
-  saveProvider(input: unknown) {
-    const incoming = ProviderSchema.parse(input);
+  // A saved credential is only reusable at the original origin.
+  providerKey(id: string, endpoint: string): string {
+    const saved = this.provider(id);
+    if (saved.apiKey && new URL(saved.baseUrl).origin !== new URL(endpoint).origin)
+      throw new SettingsError("Re-enter the API key for the new provider address", 400);
+    return saved.apiKey;
+  }
+  saveProvider(input: unknown, pins: { providerId: string; model: string }[] = []) {
+    const { initialModels, createOnly, clearApiKey, ...incoming } = ProviderWrite.parse(input);
     const existing = this.state.providers.find((p) => p.id === incoming.id);
-    const provider = {
+    if (existing && createOnly) throw new SettingsError("Provider ID already exists", 409);
+    const provider: Provider = {
       ...incoming,
-      apiKey: incoming.apiKey || existing?.apiKey || "",
+      modelConfigs: incoming.modelConfigs ?? existing?.modelConfigs ?? {},
+      apiKey: clearApiKey ? "" : incoming.apiKey ||
+        (existing ? this.providerKey(existing.id, incoming.baseUrl) : ""),
     };
     const next = structuredClone(this.state);
-    next.providers = [
-      ...next.providers.filter((p) => p.id !== provider.id),
-      provider,
-    ];
+    const { router, agent, profiles } = next.routing;
+    for (const ref of [router, agent, ...Object.values(profiles), ...pins]) {
+      if (ref?.providerId === provider.id && !provider.models.includes(ref.model))
+        throw new SettingsError(`Model ${ref.model} is still in use`, 409);
+    }
+    if (initialModels && !router && !agent) {
+      for (const owner of ["router", "agent"] as const) {
+        const model = initialModels[owner];
+        if (!provider.models.includes(model))
+          throw new SettingsError("Select an attached model", 400);
+        next.routing[owner] = { providerId: provider.id, model };
+      }
+    }
+    const index = next.providers.findIndex((p) => p.id === provider.id);
+    if (index < 0) next.providers.push(provider);
+    else next.providers[index] = provider;
     this.commit(next);
     return this.snapshot();
   }
@@ -458,7 +518,7 @@ export class SettingsStore {
     if (
       [
         this.state.routing.router,
-        this.state.routing.worker,
+        this.state.routing.agent,
         ...Object.values(this.state.routing.profiles),
       ].some((s) => s?.providerId === id)
     )
@@ -470,16 +530,17 @@ export class SettingsStore {
   }
   saveRouting(input: unknown) {
     const routing = RoutingSchema.parse(input);
-    if (!!routing.router !== !!routing.worker)
+    if (!!routing.router !== !!routing.agent)
       throw new SettingsError(
-        "Configure both Router and default Worker models",
+        "Configure both Router and default Agent models",
       );
     for (const s of [
       routing.router,
-      routing.worker,
+      routing.agent,
       ...Object.values(routing.profiles),
     ])
-      if (s) this.provider(s.providerId);
+      if (s && !this.provider(s.providerId).models.includes(s.model))
+        throw new SettingsError(`Model ${s.model} is not configured on ${s.providerId}`, 400);
     this.commit({ ...structuredClone(this.state), routing });
     return this.snapshot();
   }
@@ -499,6 +560,11 @@ export class SettingsStore {
     const g = adapters.github,
       f = adapters.feishu,
       w = adapters.webhook;
+    // Only explicitly allowed repositories can opt into automatic reviews.
+    if (name === "github") {
+      const allowed = new Set(g.repos.map(r => r.toLowerCase()));
+      g.autoReviewRepos = g.receiveMode === "polling" ? [] : g.autoReviewRepos.filter(r => allowed.has(r.toLowerCase()));
+    }
     if (
       f.enabled &&
       f.receiveMode === "websocket" &&
@@ -551,38 +617,27 @@ export class SettingsStore {
       throw new SettingsError(
         `Model ${selection.model} is not configured on provider ${provider.id}`,
       );
-    const meta = provider.modelConfigs?.[selection.model];
-    return {
-      provider: provider.id,
-      protocol: provider.protocol,
-      baseUrl: provider.baseUrl,
-      apiKey: provider.apiKey,
-      routerModel: selection.model,
-      workerModel: selection.model,
-      maxTokens: meta?.maxTokens ?? provider.maxTokens,
-      contextWindow: meta?.contextWindow,
-      reasoning: meta?.reasoning,
-      thinkingLevel: meta?.thinkingLevel,
-      inputCostPer1M: meta?.inputCostPer1M,
-      outputCostPer1M: meta?.outputCostPer1M,
-    };
+    return this.modelConfig(provider, selection.model);
   }
-  resolve(owner: "router" | "worker", profile?: string): LlmConfig {
+  resolve(owner: "router" | "agent", profile?: string): LlmConfig {
     const route =
       owner === "router"
         ? this.state.routing.router
-        : (profile && this.state.routing.profiles[profile]) ||
-          this.state.routing.worker;
+        : (profile && this.state.routing.profiles[agentProfile(profile)]) ||
+          this.state.routing.agent;
     if (!route) throw new SettingsError(`No model configured for ${owner}`);
-    const provider = this.provider(route.providerId);
-    const meta = provider.modelConfigs?.[route.model];
+    return this.modelConfig(this.provider(route.providerId), route.model);
+  }
+
+  private modelConfig(provider: Provider, model: string): LlmConfig {
+    const meta = provider.modelConfigs?.[model];
     return {
       provider: provider.id,
       protocol: provider.protocol,
-      baseUrl: provider.baseUrl,
+      baseUrl: providerRoot(provider.baseUrl, provider.protocol),
       apiKey: provider.apiKey,
-      routerModel: route.model,
-      workerModel: route.model,
+      routerModel: model,
+      agentModel: model,
       maxTokens: meta?.maxTokens ?? provider.maxTokens,
       contextWindow: meta?.contextWindow,
       reasoning: meta?.reasoning,
@@ -689,6 +744,7 @@ export class SettingsStore {
   }
 
   skipSetup(step: string) {
+    step = setupStep(step);
     const next = structuredClone(this.state);
     if (!next.setup.skipped.includes(step)) next.setup.skipped.push(step);
     this.commit(next);

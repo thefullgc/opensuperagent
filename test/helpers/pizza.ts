@@ -64,12 +64,12 @@ export async function pizzaHarness(
     name: "Probe",
     baseUrl: remote.url,
     apiKey: "probe-secret",
-    models: ["router", "worker-a", "worker-b"],
+    models: ["router", "agent-a", "agent-b"],
     maxTokens: 1024,
   });
   app.settings.saveRouting({
     router: { providerId: "probe", model: "router" },
-    worker: { providerId: "probe", model: "worker-a" },
+    agent: { providerId: "probe", model: "agent-a" },
     profiles: {},
   });
   const task = (definition = "coding", objective = "Pizza verification") => {

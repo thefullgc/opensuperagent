@@ -155,7 +155,7 @@ export function EventFeed({
             </span>
             <div className="event-copy">
               <div className="event-meta">
-                <b>{isRouter ? "Router" : isTask ? "Worker" : "System"}</b>
+                <b>{isRouter ? "Router" : isTask ? tr("ops.agent") : "System"}</b>
                 <time>{time(event.createdAt)}</time>
               </div>
               <p title={event.summary}>{event.summary}</p>

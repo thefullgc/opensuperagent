@@ -63,7 +63,7 @@ Commands:
   init [--config path]     Create data dirs and migrate schema
   passwd [--config path]   Reset the owner account password
   serve [--config path]    Start main process (API + loops)
-  def import <file.json>   Import a worker definition
+  def import <file.json>   Import an agent definition
   def export <id>          Print definition JSON
   skill import <dir>       Import a skill directory (SKILL.md)
   skill list               List skills

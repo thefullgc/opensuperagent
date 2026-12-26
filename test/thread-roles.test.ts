@@ -45,7 +45,7 @@ it("delivers a Thread event to observers without an executable inbox", async () 
 
     assert.equal(app.store.tasks.isExecutor(executor.id), true);
     assert.equal(app.store.tasks.isExecutor(observer.id), false);
-    assert.equal(await app.workerLoop.tick(observer.id), false);
+    assert.equal(await app.agentLoop.tick(observer.id), false);
     assert.equal(app.store.inbox.listPending(executor.id).length, 1);
     assert.equal(app.store.inbox.listPending(observer.id).length, 0);
     const observed = app.store.inbox.findByTargetTrigger(

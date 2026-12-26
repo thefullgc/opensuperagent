@@ -12,7 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HttpError } from "../src/channels/http.js";
-import { readProjectContext } from "../src/worker/project-context.js";
+import { readProjectContext } from "../src/agent/project-context.js";
 import { temporaryApp, delay } from "./helpers/harness.js";
 
 function initTempGitRepo(): string {
@@ -76,6 +76,15 @@ describe("Phase 1 production readiness", () => {
       assert.ok(existsSync(join(task.workspacePath, "README.md")));
       const ctx = readProjectContext(task.workspacePath);
       assert.ok(ctx?.text.includes("Architecture brief"));
+
+      writeFileSync(join(task.workspacePath, "README.md"), "review this change\n");
+      const preview = await fetch(`${h.api.url}/api/tasks/${task.id}/changes`);
+      assert.equal(preview.status, 200);
+      assert.match((await preview.json() as {diff: string}).diff, /\+review this change/);
+      h.app.workspaces.syncRepoCache(h.app.store.repositories.get("sample")!);
+      assert.equal(execFileSync("git", ["branch", "--show-current"], {
+        cwd: task.workspacePath, encoding: "utf8",
+      }).trim(), task.branch);
 
       // Mark task completed & expired, then run GC via HTTP endpoint.
       h.app.store.tasks.complete(task.id, ["pending"], "completed", {
@@ -276,7 +285,7 @@ describe("Phase 1 production readiness", () => {
       });
       h.app.settings.saveRouting({
         router: { providerId: "priced", model: "m1" },
-        worker: { providerId: "priced", model: "m1" },
+        agent: { providerId: "priced", model: "m1" },
         profiles: {},
       });
 

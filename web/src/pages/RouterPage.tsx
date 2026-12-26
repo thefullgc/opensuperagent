@@ -1,3 +1,4 @@
+import { Select } from "@/components/ui/select";
 import { useEffect, useState, type FormEvent } from "react";
 import {
   ArrowsSplitIcon,
@@ -32,20 +33,22 @@ function actionLabel(action: Run["actions"][number]) {
 }
 
 export function RouterPage({
+  initialRun,
   data,
   onTask,
-  onWorker,
+  onAgent,
   refresh,
   notify,
 }: {
+  initialRun: string | null;
   data: Overview;
   onTask: (id: string) => void;
-  onWorker: (id: string) => void;
+  onAgent: (id: string) => void;
   refresh: () => Promise<void>;
   notify: (text: string, error?: boolean) => void;
 }) {
   useLocale();
-  const [selection, setSelection] = useState("live");
+  const [selection, setSelection] = useState(initialRun || "live");
   const [response, setResponse] = useState<{
     key: string;
     detail: TraceData | null;
@@ -64,7 +67,10 @@ export function RouterPage({
       (event) => asRecord(event.payload).runId === selectedId,
     )?.id ?? selected?.updatedAt;
   const requestKey = `${selectedId ?? ""}:${stamp ?? ""}:${retry}`;
-  const trace = response?.detail && response.detail.id === selectedId ? response.detail : null;
+  const trace =
+    response?.detail && response.detail.id === selectedId
+      ? response.detail
+      : null;
   const loading = !!selectedId && response?.key !== requestKey;
   const error = response?.key === requestKey ? response.error : "";
   const recentRuns = runs.slice(0, 50);
@@ -85,7 +91,9 @@ export function RouterPage({
           setResponse((previous) => ({
             key: requestKey,
             detail:
-              previous?.detail && previous.detail.id === selectedId ? previous.detail : null,
+              previous?.detail && previous.detail.id === selectedId
+                ? previous.detail
+                : null,
             error: failure instanceof Error ? failure.message : String(failure),
           }));
       });
@@ -118,18 +126,18 @@ export function RouterPage({
         description={tr("routerView.description")}
         action={
           <div className="routing-page-controls">
-            <select
+            <Select
               aria-label={tr("routerView.selectRun")}
               value={historical?.id ?? "live"}
-              onChange={(event) => setSelection(event.target.value)}
-            >
-              <option value="live">{tr("routerView.followLive")}</option>
-              {recentRuns.map((run) => (
-                <option key={run.id} value={run.id}>
-                  {time(run.createdAt, true)} · {run.id.slice(-8)}
-                </option>
-              ))}
-            </select>
+              onValueChange={(next) => setSelection(next)}
+              options={[
+                { value: "live", label: tr("routerView.followLive") },
+                ...recentRuns.map((run) => ({
+                  value: run.id,
+                  label: time(run.createdAt, true) + " · " + run.id.slice(-8),
+                })),
+              ]}
+            />
             <Button
               variant="outline"
               size="icon"
@@ -164,7 +172,7 @@ export function RouterPage({
         loading={loading}
         following={!historical}
         onTask={onTask}
-        onWorker={onWorker}
+        onAgent={onAgent}
       />
 
       <div className="routing-audit">

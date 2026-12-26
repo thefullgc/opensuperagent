@@ -19,10 +19,10 @@ import { SessionManager, type FacadeFactory } from "./session/index.js";
 import { ensurePizzaRuntime } from "./session/pizza-agent.js";
 import { RouterTools, RouterLoop } from "./router/index.js";
 import { buildRouterSystemPrompt } from "./router/prompts.js";
-import { WorkerControls, WorkerLoop } from "./worker/index.js";
-import { buildWorkerPrompt } from "./worker/loop.js";
-import { TaskDagService } from "./worker/dag.js";
-import { readProjectContext } from "./worker/project-context.js";
+import { AgentControls, AgentLoop } from "./agent/index.js";
+import { buildAgentPrompt, agentCapabilities } from "./agent/loop.js";
+import { notifyParent } from "./agent/notify-parent.js";
+import { readProjectContext } from "./agent/project-context.js";
 import { buildWatchdogSystemPrompt } from "./watchdog/index.js";
 import type { ModelSelection } from "./types.js";
 import { Supervisor } from "./supervisor/index.js";
@@ -76,8 +76,8 @@ export class App {
   readonly sessions: SessionManager;
   readonly routerTools: RouterTools;
   readonly routerLoop: RouterLoop;
-  readonly workerControls: WorkerControls;
-  readonly workerLoop: WorkerLoop;
+  readonly agentControls: AgentControls;
+  readonly agentLoop: AgentLoop;
   readonly watchdogLoop: WatchdogLoop;
   readonly supervisor: Supervisor;
   readonly settings: SettingsStore;
@@ -87,7 +87,6 @@ export class App {
   readonly channelManager: ChannelManager;
   readonly hooks: RuntimeHooks;
   readonly mcp: McpManager;
-  readonly dag: TaskDagService;
   readonly retention: RetentionService;
   private readonly backend: ExecutionBackend;
   private readonly hasTestFacade: boolean;
@@ -181,9 +180,35 @@ export class App {
     });
     this.scheduler = new Scheduler(config.schedules, {
       submit: (input) => {
-        const res = this.submitExternal(input);
+        const result = this.store.transaction(() => {
+          const res = this.ingress.accept(input);
+          if (res.duplicate) return res;
+          const spec = input.payload as { scheduleId: string; firedFor: string; manual?: boolean };
+          const schedule = this.store.schedules.get(spec.scheduleId)!;
+          this.store.schedules.recordRun(res.trigger.id, schedule.id, !!spec.manual, spec.firedFor);
+          if (schedule.definition) {
+            // A pinned agent must never fall back to a different model-selected role.
+            this.store.inbox.markDone(res.inboxItemIds);
+            try {
+              this.routerTools.startTask({
+                sessionId: "schedule", toolCallId: res.trigger.id, runId: res.trigger.id,
+                triggerIds: [res.trigger.id], definition: schedule.definition,
+                objective: schedule.objective, repoId: schedule.repoId,
+              });
+            } catch (error) {
+              const reason = this.settings.redact(String(error)).slice(0, 500);
+              this.store.db.prepare("UPDATE schedule_runs SET error=? WHERE trigger_id=?")
+                .run(reason, res.trigger.id);
+              this.delivery.enqueue({
+                channel: "schedule", target: res.trigger.id,
+                content: `${schedule.id}: ${reason}`, idempotencyKey: `schedule-error:${res.trigger.id}`,
+              });
+            }
+          }
+          return res;
+        });
         this.requestPump();
-        return res;
+        return result;
       },
       events: this.events,
       store: this.store,
@@ -195,9 +220,6 @@ export class App {
       ),
     };
     this.mcp = new McpManager(this.settings, this.events, this.hooks);
-    this.dag = new TaskDagService(this.store, this.events, () =>
-      this.requestPump(),
-    );
     this.delivery = new DeliveryService(
       this.store,
       (delivery, error) =>
@@ -239,6 +261,9 @@ export class App {
       this.backend.shell(),
     );
 
+    const onTaskSettled = (id: string) => {
+      if (notifyParent(this.store, this.events, id)) this.requestPump();
+    };
     this.routerTools = new RouterTools(
       this.store,
       this.paths,
@@ -258,38 +283,39 @@ export class App {
           const repo = this.store.repositories.get(repoId);
           return repo?.authMode === "ssh" ? { sshKey: secret } : { token: secret };
         },
-        onTaskSettled: (taskId) => this.dag.onTaskSettled(taskId),
+        acknowledgeFeishu: () => this.settings.adapters.feishu.acknowledgeTasks,
+        onTaskSettled,
       },
     );
-    this.workerControls = new WorkerControls(
+    this.agentControls = new AgentControls(
       this.store,
       this.delivery,
-      (taskId) => this.dag.onTaskSettled(taskId),
+      onTaskSettled,
     );
 
     const deps = {
       store: this.store,
       routerTools: this.routerTools,
-      workerControls: this.workerControls,
+      agentControls: this.agentControls,
       events: this.events,
     };
     const facadeDeps = {
       ...deps,
       paths: this.paths,
-      resolveModel: (owner: "router" | "worker", profile?: string) =>
+      resolveModel: (owner: "router" | "agent", profile?: string) =>
         this.settings.resolve(owner, profile),
       resolveSelection: (selection: { providerId: string; model: string }) =>
         this.settings.resolveSelection(selection),
       resolveRun: (session: { owner: string }) => this.resolveRun(session),
       routerSystemPrompt: () => this.routerPrompt(),
       redact: (message: string) => this.settings.redact(message),
-      workerBudget: config.worker,
+      agentBudget: config.agent,
       mcp: this.mcp,
       hooks: this.hooks,
       onWake: () => this.requestPump(),
     };
     // Shell runner keeps every Pizza facade in this process. Session runner
-    // moves Worker facades into bwrap; Router and Watchdog stay in-process.
+    // moves Agent facades into bwrap; Router and Watchdog stay in-process.
     if (this.backend instanceof InProcessBackend) {
       this.backend.bindFacadeDeps(facadeDeps);
     } else if (this.backend instanceof BwrapBackend) {
@@ -308,14 +334,15 @@ export class App {
       () => this.routerPrompt(),
       this.delivery,
     );
-    this.workerLoop = new WorkerLoop(
+    this.agentLoop = new AgentLoop(
       this.store,
       this.sessions,
-      this.workerControls,
+      this.agentControls,
       this.events,
       config.instance.max_active_tasks,
       this.paths,
       (message) => this.settings.redact(message),
+      () => this.mcp.labels(),
     );
     this.watchdogLoop = new WatchdogLoop(
       this.store,
@@ -367,10 +394,15 @@ export class App {
     ensureDataDirs(this.paths.root);
     this.lock.acquire();
 
-    const migrated = this.migrateLegacyWorkerTools();
+    const migrated = this.migrateLegacyAgentTools();
     if (migrated > 0)
-      console.log(`[recover] migrated ${migrated} legacy worker definitions`);
+      console.log(`[recover] migrated ${migrated} legacy agent definitions`);
 
+    for (const task of this.store.tasks.listOpen()) {
+      for (const child of this.store.tasks.listChildren(task.id)) {
+        if (this.store.tasks.isTerminal(child.status)) notifyParent(this.store, this.events, child.id);
+      }
+    }
     const ops = this.runner.recoverIncomplete();
     if (ops > 0) console.log(`[recover] finalized ${ops} operations`);
 
@@ -455,15 +487,33 @@ export class App {
     this.wakeTimer.unref();
   }
 
+  private submitToAgent(text: string, definition: string): IngressResult {
+    return this.store.transaction(() => {
+      const result = this.console.submit({ text });
+      const trigger = result.trigger.id;
+      this.store.inbox.markDone(result.inboxItemIds);
+      const { taskId } = this.routerTools.startTask({
+        sessionId: "console", runId: trigger, toolCallId: trigger,
+        triggerIds: [trigger], objective: text, definition,
+      });
+      const item = this.store.inbox.findByTargetTrigger(taskId, trigger)!;
+      return { ...result, decision: { kind: "tasks", taskIds: [taskId] },
+        inboxItemId: item.id, inboxItemIds: [item.id] };
+    });
+  }
+
   submitConsole(input: {
     text: string;
+    definition?: string;
     actorId?: string;
     taskId?: string | null;
     threadId?: string | null;
     steer?: boolean;
     stopTaskId?: string;
   }): IngressResult {
-    const result = this.console.submit(input);
+    const result = input.definition
+      ? this.submitToAgent(input.text, input.definition)
+      : this.console.submit(input);
     if (input.steer) {
       for (const taskId of routeTargetIds(result.decision))
         void this.sessions.get(taskId)?.abort("steer");
@@ -501,7 +551,7 @@ export class App {
    * plus task verbs (exec/start/stop/submit_result) that no longer exist.
    * Rewrite them once so editing a definition never silently drops its tools.
    */
-  private migrateLegacyWorkerTools(): number {
+  private migrateLegacyAgentTools(): number {
     const RENAME: Record<string, string> = {
       read: "_read",
       write: "_write",
@@ -536,6 +586,7 @@ export class App {
       this.store.catalog.listActiveDefinitions(),
       this.config.router.instructions,
       this.store.repositories.list(),
+      this.mcp.labels(),
     );
   }
 
@@ -549,16 +600,13 @@ export class App {
     if (session.owner === "watchdog")
       return { systemPrompt: buildWatchdogSystemPrompt(), selection: null };
     const task = this.store.tasks.get(session.owner);
-    if (!task) throw new Error(`Worker session ${session.owner} has no task`);
+    if (!task) throw new Error(`Agent session ${session.owner} has no task`);
     return {
-      systemPrompt: buildWorkerPrompt(
+      systemPrompt: buildAgentPrompt(
         task.definition.systemPrompt,
         task.definition.skills,
         readProjectContext(task.workspacePath),
-        {
-          mcpServers: task.definition.mcpServers,
-          canSpawnSubtasks: task.definition.canSpawnSubtasks,
-        },
+        agentCapabilities(this.store, task.definition, this.mcp.labels()),
       ),
       selection: task.definition.modelSelection ?? null,
     };
@@ -683,7 +731,7 @@ export class App {
     try {
       const completed = this.runner.poll();
       for (const opId of completed) {
-        this.workerLoop.notifyOperationComplete(opId);
+        this.agentLoop.notifyOperationComplete(opId);
         this.events.emit({
           scope: this.store.operations.get(opId)?.taskId ?? "system",
           kind: "operation",
@@ -696,7 +744,7 @@ export class App {
       const scheduled = canRun ? this.scheduler.tick() : 0;
       const progress = await Promise.allSettled([
         canRun ? this.routerLoop.tick() : Promise.resolve(false),
-        canRun ? this.workerLoop.tickAll() : Promise.resolve(0),
+        canRun ? this.agentLoop.tickAll() : Promise.resolve(0),
         canRun ? this.watchdogLoop.tick() : Promise.resolve(false),
         this.delivery.flushPending(),
       ]);
@@ -719,7 +767,7 @@ export class App {
         completed.length > 0
       ) {
         // Chain another immediate pass while work is still flowing (e.g. Router
-        // just spawned a Task or a subtask just unlocked its downstream DAG).
+        // just spawned a Task or a subtask just reported back).
         this.requestPump(10);
       }
     } catch (err) {

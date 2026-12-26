@@ -21,7 +21,7 @@ interface ManagedServer {
 }
 
 /**
- * Manages configured MCP server connections, tool discovery, per-Worker
+ * Manages configured MCP server connections, tool discovery, per-Agent
  * access isolation, allowlist filtering, and PolicyGate / AuditSink hooks.
  */
 export class McpManager {
@@ -32,6 +32,20 @@ export class McpManager {
     private readonly events: EventBus,
     private readonly hooks?: RuntimeHooks,
   ) {}
+
+  /** Summarize configured services without opening transports or exposing credentials. */
+  labels(): ReadonlyMap<string, string> {
+    const labels = new Map<string, string>();
+    for (const server of this.settings.mcpServers) {
+      if (!server.enabled) continue;
+      const tools = server.allowedTools.length ? server.allowedTools :
+        this.servers.get(server.id)?.tools.map(tool => tool.name) ?? [];
+      const preview = tools.slice(0, 10).join(", ").slice(0, 240);
+      labels.set(server.id, server.id + " (" + server.name + ")" +
+        (preview ? " tools: " + preview : ""));
+    }
+    return labels;
+  }
 
   /** Reconcile live transports with SettingsStore; connections are established lazily on use or test. */
   reconcile(): void {
@@ -74,7 +88,7 @@ export class McpManager {
     if (!entry) {
       throw new Error(`MCP server "${serverId}" is not configured or disabled`);
     }
-    if (entry.transport.isConnected() && entry.lastConnectedAt) {
+    if (!entry.connecting && entry.transport.isConnected() && entry.lastConnectedAt) {
       return entry;
     }
     if (!entry.connecting) {
@@ -92,6 +106,8 @@ export class McpManager {
             payload: { serverId: entry.config.id, toolCount: entry.tools.length },
           });
         } catch (err) {
+          entry.lastConnectedAt = null;
+          entry.tools = [];
           entry.lastError = this.settings.redact(
             err instanceof Error ? err.message : String(err),
           );
@@ -111,7 +127,7 @@ export class McpManager {
     return entry;
   }
 
-  async listToolsForWorker(
+  async listToolsForAgent(
     allowedServerIds: readonly string[],
     filterServerId?: string,
     signal?: AbortSignal,
@@ -123,7 +139,7 @@ export class McpManager {
       : [...allowedServerIds];
     if (filterServerId && ids.length === 0) {
       throw new Error(
-        `MCP server "${filterServerId}" is not permitted for this Worker`,
+        `MCP server "${filterServerId}" is not permitted for this Agent`,
       );
     }
     const results: {
@@ -175,7 +191,7 @@ export class McpManager {
   }): Promise<McpCallResult> {
     if (!input.allowedServerIds.includes(input.serverId)) {
       throw new Error(
-        `MCP server "${input.serverId}" is not permitted for this Worker`,
+        `MCP server "${input.serverId}" is not permitted for this Agent`,
       );
     }
     const entry = await this.ensureReady(input.serverId, input.signal);
@@ -203,6 +219,7 @@ export class McpManager {
         input.args,
         input.signal,
       );
+      entry.lastError = null;
       this.hooks?.audit.record({
         kind: "mcp",
         action: "call_tool",
@@ -273,7 +290,7 @@ export class McpManager {
         name: cfg.name,
         transport: cfg.transport,
         enabled: true,
-        state: entry?.transport.isConnected()
+        state: entry?.transport.isConnected() && entry.lastConnectedAt && !entry.lastError
           ? "connected"
           : entry?.lastError
             ? "failed"

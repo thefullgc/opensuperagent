@@ -165,7 +165,7 @@ it("disables polling on a mode change and discards an in-flight response", async
   }
 });
 
-it("delivers a polled request back to its GitHub conversation through the normal worker pipeline", async () => {
+it("delivers a polled request back to its GitHub conversation through the normal agent pipeline", async () => {
   const h = temporaryApp();
   const replies: string[] = [];
   const remote = await httpServer(async (req, res) => {

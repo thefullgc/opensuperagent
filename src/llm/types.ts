@@ -4,7 +4,7 @@ export interface LlmConfig {
   baseUrl: string;
   apiKey: string;
   routerModel: string;
-  workerModel: string;
+  agentModel: string;
   maxTokens?: number;
   contextWindow?: number;
   reasoning?: boolean;

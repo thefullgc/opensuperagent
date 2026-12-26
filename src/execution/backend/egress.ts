@@ -2,7 +2,7 @@
  * Host-side model egress. The API key stays in this process.
  * `session.prompt` carries a baseUrl that points here, never the key.
  *
- * The server listens on loopback HTTPS. A sandboxed Worker has its own
+ * The server listens on loopback HTTPS. A sandboxed Agent has its own
  * network namespace, so each task splices a mode-0600 unix socket onto this
  * listener. The child then dials 127.0.0.1 inside the namespace.
  */
@@ -130,7 +130,7 @@ export class ModelProxy {
     this.providers.set(provider.id, { ...provider, baseUrl: url.toString() });
   }
 
-  /** URL the sandboxed Worker puts on `session.prompt`. No key. */
+  /** URL the sandboxed Agent puts on `session.prompt`. No key. */
   guestBaseUrl(providerId: string): string {
     return this.baseUrl(providerId, GUEST_PROXY_PORT);
   }

@@ -2,12 +2,13 @@ import { t as tr, useLocale } from "../i18n";
 import { useEffect, useState } from "react";
 import { api, type Overview, type RuntimeSettings } from "../api";
 import { ModelSettings } from "../components/ModelSettings";
-import { PageHeading } from "../components/shared";
+import { Button } from "../components/ui/button";
 
 export function ProvidersPage({ data }: { data: Overview }) {
   useLocale();
   const [settings, setSettings] = useState<RuntimeSettings | null>(null);
   const [error, setError] = useState("");
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let cancelled = false;
     api
@@ -21,25 +22,28 @@ export function ProvidersPage({ data }: { data: Overview }) {
     return () => {
       cancelled = true;
     };
-  }, []);
-  const profiles = [...new Set(data.definitions.map((definition) => definition.model))];
+  }, [attempt]);
   return (
     <>
-      <PageHeading
-        eyebrow="MODEL PROVIDERS"
-        title={tr("providers.title")}
-        description={tr("providers.description")}
-      />
-      {error && <div className="error-banner">{error}</div>}
+      {error && (
+        <div role="alert" className="error-banner">
+          {error}{" "}
+          <Button
+            variant="outline"
+            onClick={() => {
+              setError("");
+              setAttempt(attempt + 1);
+            }}
+          >
+            {tr("model.retry")}
+          </Button>
+        </div>
+      )}
       {!settings && !error && (
         <div className="loading-state">{tr("system.loadingSettings")}</div>
       )}
       {settings && (
-        <ModelSettings
-          settings={settings}
-          profiles={profiles}
-          onSaved={setSettings}
-        />
+        <ModelSettings settings={settings} data={data} onSaved={setSettings} />
       )}
     </>
   );

@@ -110,12 +110,9 @@ export class WatchdogLoop {
       )
         continue;
       if (
-        this.store.tasks.hasSubscription(task.id) &&
+        !task.parentTaskId && this.store.tasks.hasSubscription(task.id) &&
         !this.store.tasks.isExecutor(task.id)
       )
-        continue;
-      // Pending tasks waiting on upstream DAG dependencies are intentionally blocked.
-      if (task.status === "pending" && this.hasUnsatisfiedDependency(task.id))
         continue;
       const lastProgressAt = this.events.latestAt(task.id) ?? task.updatedAt;
       const ageMs = now - Date.parse(lastProgressAt);
@@ -161,23 +158,6 @@ export class WatchdogLoop {
       queued += 1;
     }
     return queued;
-  }
-
-  private hasUnsatisfiedDependency(taskId: string): boolean {
-    const row = this.store.db
-      .prepare(
-        `SELECT 1 AS x
-         FROM task_dependencies d
-         JOIN tasks upstream ON upstream.id = d.depends_on_task_id
-         WHERE d.task_id = ?
-           AND (
-             (d.condition = 'completed' AND upstream.status != 'completed')
-             OR (d.condition = 'settled' AND upstream.status NOT IN ('completed', 'failed', 'cancelled'))
-           )
-         LIMIT 1`,
-      )
-      .get(taskId);
-    return !!row;
   }
 
   private enqueueUnknownEntities(): number {

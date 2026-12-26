@@ -75,9 +75,16 @@ const ConfigSchema = z.object({
       bwrap: BwrapConfigSchema.optional(),
     })
     .prefault({}),
-  worker: z
+  agent: z
     .object({
-      // LLM calls a worker may make inside one Run before its tool results
+      // Accept the former default engine selector in existing files.
+      engine: z
+        .preprocess(
+          (value) => (value === "auto" ? "pizza" : value),
+          z.literal("pizza"),
+        )
+        .default("pizza"),
+      // LLM calls an agent may make inside one Run before its tool results
       // degrade to an error message. A new Run (retry / continuation) resets
       // the counter. Raise it for deep-research style tasks.
       max_llm_calls: z.number().int().min(0).default(120),
@@ -127,23 +134,13 @@ const ConfigSchema = z.object({
       z.object({
         id: z.string().min(1),
         cron: z.string().min(1),
+        definition: z.string().min(1).optional(),
+        repoId: z.string().min(1).optional(),
         objective: z.string().min(1),
         enabled: z.boolean().default(true),
       }),
     )
     .default([]),
-  agent: z
-    .object({
-      // Normalize the old default selector for existing config files.
-      // Execution is always Pizza; other engine values are rejected.
-      engine: z
-        .preprocess(
-          (value) => (value === "auto" ? "pizza" : value),
-          z.literal("pizza"),
-        )
-        .default("pizza"),
-    })
-    .prefault({}),
 });
 
 export type AppConfig = z.infer<typeof ConfigSchema>;
@@ -174,6 +171,16 @@ export function discoverConfigPath(configPath?: string): string | undefined {
 export function loadConfig(configPath?: string): AppConfig {
   const path = discoverConfigPath(configPath);
   const raw = path ? parseYaml(readFileSync(path, "utf8")) : undefined;
+  // Older files keep the engine and limits in separate sections.
+  if (raw && Object.hasOwn(raw, "worker")) {
+    const limits = z
+      .object({
+        max_llm_calls: z.unknown().optional(),
+        tool_result_max_chars: z.unknown().optional(),
+      })
+      .parse(raw.worker);
+    raw.agent = { ...limits, ...z.looseObject({}).optional().parse(raw.agent) };
+  }
   const parsed = ConfigSchema.parse(raw ?? {});
 
   if (process.env.OPENSUPERAGENT_ADMIN_TOKEN) {
@@ -218,7 +225,8 @@ export function parseListen(listen: string): { host: string; port: number } {
     } else {
       host = listen.slice(0, separator);
       portStr = listen.slice(separator + 1);
-      if (host.includes(":")) throw new Error(`Invalid console.listen: ${listen}`);
+      if (host.includes(":"))
+        throw new Error(`Invalid console.listen: ${listen}`);
     }
   }
 

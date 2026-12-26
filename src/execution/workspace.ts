@@ -1,5 +1,6 @@
 import { mkdirSync, existsSync, rmSync, writeFileSync, chmodSync } from "node:fs";
-import { execFileSync } from "node:child_process";
+import { promisify } from "node:util";
+import { execFile, execFileSync } from "node:child_process";
 import { join } from "node:path";
 import type { DataPaths } from "../paths.js";
 import type { RepositoryRecord } from "../types.js";
@@ -65,7 +66,7 @@ export class WorkspaceManager {
             "fetch",
             "--prune",
             "origin",
-            "+refs/heads/*:refs/heads/*",
+            "+refs/heads/*:refs/remotes/origin/*",
           ],
           { cwd: cachePath, stdio: "pipe", env },
         );
@@ -109,6 +110,15 @@ export class WorkspaceManager {
     return { workspacePath: worktreePath, branch: input.branch };
   }
 
+  async changes(cwd: string, base: string) {
+    const git = async (...args: string[]) => (await promisify(execFile)("git", args, {
+      cwd, timeout: 5000, maxBuffer: 1024 * 1024, encoding: "utf8",
+    })).stdout;
+    const status = await git("status", "--short", "--untracked-files=normal");
+    const diff = await git("diff", "--no-ext-diff", "--no-textconv", base, "--");
+    return { status, diff, base };
+  }
+
   /** Remove a task's worktree cleanly when archiving or garbage-collecting. */
   removeWorktree(repoCachePath: string, worktreePath: string): void {
     if (!existsSync(repoCachePath)) return;
@@ -141,7 +151,7 @@ function gitRefExists(repoPath: string, ref: string): boolean {
 
 function resolveBaseRef(repoPath: string, preferred?: string): string {
   const candidates = [
-    ...(preferred ? [preferred, `refs/heads/${preferred}`, `origin/${preferred}`] : []),
+    ...(preferred ? [`refs/remotes/origin/${preferred}`, `refs/heads/${preferred}`] : []),
     "HEAD",
     "main",
     "master",

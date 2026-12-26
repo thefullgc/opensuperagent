@@ -1,62 +1,62 @@
 import type { Db } from "../db.js";
 import { row, rows } from "../db.js";
-import type { SkillFile, SkillMeta, WorkerDefinitionSpec } from "../../types.js";
-import { validateWorkerTools } from "../../worker/definition.js";
+import type { SkillFile, SkillMeta, AgentDefinitionSpec } from "../../types.js";
+import { normalizeAgentDefinition, readAgentDefinition, validateAgentTools } from "../../agent/definition.js";
 import { nowIso } from "../../ids.js";
 
 export class CatalogRepo {
   constructor(private readonly db: Db) {}
 
-  upsertDefinition(spec: WorkerDefinitionSpec, active = true): void {
-    validateWorkerTools(spec);
+  upsertDefinition(spec: AgentDefinitionSpec, active = true): void {
+    validateAgentTools(spec);
     this.db
       .prepare(
-        `INSERT INTO worker_definitions (id, spec, active, updated_at)
+        `INSERT INTO agent_definitions (id, spec, active, updated_at)
          VALUES (?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            spec = excluded.spec,
            active = excluded.active,
            updated_at = excluded.updated_at`,
       )
-      .run(spec.id, JSON.stringify(spec), active ? 1 : 0, nowIso());
+      .run(spec.id, JSON.stringify(normalizeAgentDefinition(spec)), active ? 1 : 0, nowIso());
   }
 
   setActive(id: string, active: boolean): void {
     this.db
       .prepare(
-        "UPDATE worker_definitions SET active = ?, updated_at = ? WHERE id = ?",
+        "UPDATE agent_definitions SET active = ?, updated_at = ? WHERE id = ?",
       )
       .run(active ? 1 : 0, nowIso(), id);
   }
 
-  getDefinition(id: string): WorkerDefinitionSpec | null {
+  getDefinition(id: string): AgentDefinitionSpec | null {
     const r = row<{ spec: string }>(
       this.db
-        .prepare("SELECT spec FROM worker_definitions WHERE id = ?")
+        .prepare("SELECT spec FROM agent_definitions WHERE id = ?")
         .get(id),
     );
-    return r ? (JSON.parse(r.spec) as WorkerDefinitionSpec) : null;
+    return r ? readAgentDefinition(r.spec) : null;
   }
 
-  listDefinitions(): { spec: WorkerDefinitionSpec; active: boolean }[] {
+  listDefinitions(): { spec: AgentDefinitionSpec; active: boolean }[] {
     return rows<{ spec: string; active: number }>(
       this.db
-        .prepare("SELECT spec, active FROM worker_definitions ORDER BY id")
+        .prepare("SELECT spec, active FROM agent_definitions ORDER BY id")
         .all(),
     ).map((r) => ({
-      spec: JSON.parse(r.spec) as WorkerDefinitionSpec,
+      spec: readAgentDefinition(r.spec),
       active: r.active === 1,
     }));
   }
 
-  listActiveDefinitions(): WorkerDefinitionSpec[] {
+  listActiveDefinitions(): AgentDefinitionSpec[] {
     return rows<{ spec: string }>(
       this.db
         .prepare(
-          "SELECT spec FROM worker_definitions WHERE active = 1 ORDER BY id",
+          "SELECT spec FROM agent_definitions WHERE active = 1 ORDER BY id",
         )
         .all(),
-    ).map((r) => JSON.parse(r.spec) as WorkerDefinitionSpec);
+    ).map((r) => readAgentDefinition(r.spec));
   }
 
   upsertSkill(name: string, description: string): void {

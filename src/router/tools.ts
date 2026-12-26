@@ -1,4 +1,5 @@
-import { validateWorkerTools } from "../worker/definition.js";
+import { validateAgentTools } from "../agent/definition.js";
+import { execFileSync } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import type { Store } from "../storage/index.js";
@@ -7,9 +8,8 @@ import type { DeliveryService } from "../delivery/index.js";
 import type { WorkspaceManager } from "../execution/workspace.js";
 import { snapshotSkillsForTask } from "../catalog/index.js";
 import type {
-  DependencyCondition,
   Task,
-  WorkerDefinitionSpec,
+  AgentDefinitionSpec,
 } from "../types.js";
 import { nowIso } from "../ids.js";
 
@@ -28,12 +28,13 @@ export class RouterTools {
       operationId: string | null,
     ) => void,
     private readonly definitions?: {
-      get(id: string): WorkerDefinitionSpec | null;
-      list(): WorkerDefinitionSpec[];
+      get(id: string): AgentDefinitionSpec | null;
+      list(): AgentDefinitionSpec[];
     },
     private readonly opts?: {
       getRepoAuth?: (repoId: string) => { token?: string; sshKey?: string } | undefined;
       onTaskSettled?: (taskId: string) => void;
+      acknowledgeFeishu?: () => boolean;
     },
   ) {}
 
@@ -60,7 +61,6 @@ export class RouterTools {
     parentTaskId?: string | null;
     repoId?: string | null;
     branch?: string | null;
-    dependsOn?: (string | { taskId: string; condition?: DependencyCondition })[];
     inheritObserverThreadsFromTaskId?: string | null;
   }): { taskId: string; created: boolean } {
     const existing = this.store.toolActions.get(
@@ -71,12 +71,16 @@ export class RouterTools {
       return existing.result as { taskId: string; created: boolean };
     }
 
-    // Same trigger can only be assigned once unless explicitly spawning a
-    // distinct DAG node (e.g., Router creating a multi-step DAG from one trigger).
-    const isDagNode = Boolean(
-      input.parentTaskId || (input.dependsOn && input.dependsOn.length > 0),
-    );
-    if (!isDagNode) {
+    const scheduled = input.triggerIds.map((id) =>
+      this.store.db.prepare("SELECT repo_id FROM schedule_runs WHERE trigger_id=?").get(id),
+    ).filter((row) => !!row);
+    if (scheduled.length && input.triggerIds.length !== 1)
+      throw new Error("Dispatch scheduled inputs individually");
+    const pinnedRepo = scheduled[0]?.repo_id;
+    if (typeof pinnedRepo === "string") input = { ...input, repoId: pinnedRepo };
+
+    // Delegations have their own internal trigger. Replayed user inputs reuse their lead.
+    if (!input.parentTaskId) {
       for (const tid of input.triggerIds) {
         const prior = this.findTaskForTrigger(tid);
         if (prior) {
@@ -99,14 +103,16 @@ export class RouterTools {
       this.store.catalog.getDefinition(input.definition);
     if (!def || !active.some((d) => d.id === input.definition)) {
       throw new Error(
-        `Unknown or inactive worker definition: ${input.definition}`,
+        `Unknown or inactive agent definition: ${input.definition}`,
       );
     }
 
-    validateWorkerTools(def);
+    validateAgentTools(def);
 
-    if (input.parentTaskId && !this.store.tasks.get(input.parentTaskId)) {
-      throw new Error(`Parent task not found: ${input.parentTaskId}`);
+    if (input.parentTaskId) {
+      const parent = this.store.tasks.get(input.parentTaskId);
+      if (!parent || this.store.tasks.isTerminal(parent.status))
+        throw new Error(`Parent task not open: ${input.parentTaskId}`);
     }
     if (input.repoId && !this.store.repositories.get(input.repoId)) {
       throw new Error(`Unknown repository: ${input.repoId}`);
@@ -120,9 +126,9 @@ export class RouterTools {
     if (!primary) throw new Error(`Trigger not found: ${primaryTriggerId}`);
 
     // Messages that arrived in one new conversation before its first Task was
-    // created must not fork into duplicate Workers just because Router batched them.
+    // created must not fork into duplicate Agents just because Router batched them.
     const conversation =
-      !isDagNode && primary.threadId
+      !input.parentTaskId && primary.threadId
         ? this.store.tasks.findOpenByThread(primary.threadId)
         : [];
     const previous = conversation.length === 1 ? conversation[0] : undefined;
@@ -141,15 +147,6 @@ export class RouterTools {
       return { taskId: previous.id, created: false };
     }
 
-    const deps = (input.dependsOn ?? []).map((entry) =>
-      typeof entry === "string"
-        ? { taskId: entry, condition: "completed" as DependencyCondition }
-        : {
-            taskId: entry.taskId,
-            condition: (entry.condition ?? "completed") as DependencyCondition,
-          },
-    );
-
     const result = this.store.transaction(() => {
       const task = this.createTaskRecord({
         ownerId: input.ownerId ?? primary.actorId ?? "owner",
@@ -160,10 +157,6 @@ export class RouterTools {
         repoId: input.repoId ?? null,
         branch: input.branch ?? null,
       });
-
-      for (const dep of deps) {
-        this.store.tasks.addDependency(task.id, dep.taskId, dep.condition);
-      }
 
       if (input.inheritObserverThreadsFromTaskId) {
         for (const threadId of this.store.tasks.listThreadIds(
@@ -179,6 +172,15 @@ export class RouterTools {
         this.store.inbox.insertOrGet({ target: task.id, triggerId: tid });
       }
 
+      if (!input.parentTaskId && primary.source === "feishu" && primary.threadId &&
+          this.opts?.acknowledgeFeishu?.()) {
+        this.delivery.enqueue({
+          channel: "feishu",
+          target: primary.threadId,
+          content: `已接单 #${task.id.replace(/^task_/, "").slice(0,8)}，可以在本话题补充要求。完成后我会在这里回复。`,
+          idempotencyKey: `receipt:${primary.id}`,
+        });
+      }
       return { taskId: task.id, created: true };
     });
 
@@ -206,6 +208,9 @@ export class RouterTools {
     );
     if (existing) return existing.result as { ok: boolean; reason?: string };
 
+    if (input.triggerIds.some((id) =>
+      this.store.db.prepare("SELECT 1 FROM schedule_runs WHERE trigger_id=?").get(id)))
+      return { ok: false, reason: "Start a separate task for a scheduled input" };
     const task = this.store.tasks.get(input.taskId);
     if (!task || this.store.tasks.isTerminal(task.status)) {
       const result = { ok: false, reason: "task not open" };
@@ -336,7 +341,7 @@ export class RouterTools {
   private createTaskRecord(input: {
     ownerId: string;
     objective: string;
-    definition: WorkerDefinitionSpec;
+    definition: AgentDefinitionSpec;
     originTriggerId: string;
     parentTaskId?: string | null;
     repoId?: string | null;
@@ -372,6 +377,11 @@ export class RouterTools {
       });
       workspacePath = wt.workspacePath;
       branch = wt.branch;
+      const baseCommit = execFileSync("git", ["rev-parse", "HEAD"], {
+        cwd: workspacePath, encoding: "utf8",
+      }).trim();
+      this.store.db.prepare("UPDATE tasks SET metadata=? WHERE id=?")
+        .run(JSON.stringify({ ...task.metadata, baseCommit }), task.id);
     } else {
       workspacePath = this.workspaces.ensureTaskWorkspace(task.id);
     }

@@ -6,13 +6,13 @@ instance:
 
 models:
   router: deepseek-flash
-  # Worker model comes from secrets/llm.json workerModel (default deepseek-flash)
+  # Agent model comes from secrets/llm.json agentModel (default deepseek-flash)
 
 # Put API key in <data_root>/secrets/llm.json or DEEPSEEK_API_KEY env,
 # or configure providers in the web console (stored in <data_root>/secrets/).
 # Example <data_root>/secrets/llm.json:
 #   { "provider":"deepseek", "baseUrl":"https://api.deepseek.com",
-#     "apiKey":"sk-...", "routerModel":"deepseek-flash", "workerModel":"deepseek-flash" }
+#     "apiKey":"sk-...", "routerModel":"deepseek-flash", "agentModel":"deepseek-flash" }
 
 router:
   instructions: ""
@@ -29,7 +29,7 @@ execution:
   #   path: /usr/bin/bwrap
   #   min_version: 0.12.0
   #   runner: shell
-  #   # Phase 2 moves only Worker sessions into a long-lived bwrap child:
+  #   # Phase 2 moves only Agent sessions into a long-lived bwrap child:
   #   # runner: session
   #   cgroup: true
   #   memory_max: 512M
@@ -37,8 +37,9 @@ execution:
   #   pids_max: 128
   #   network: deny
 
-worker:
-  # LLM calls a worker may spend inside one Run; a continuation Run resets it.
+agent:
+  engine: pizza
+  # LLM calls an agent may spend inside one Run; a continuation Run resets it.
   max_llm_calls: 120
   # Characters of one tool result forwarded to the model; the rest is truncated.
   tool_result_max_chars: 8000

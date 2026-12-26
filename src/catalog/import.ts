@@ -9,8 +9,8 @@ import {
 } from "node:fs";
 import { join, relative, dirname } from "node:path";
 import type { Store } from "../storage/index.js";
-import type { WorkerDefinitionSpec } from "../types.js";
-import { validateWorkerTools } from "../worker/definition.js";
+import type { AgentDefinitionSpec } from "../types.js";
+import { readAgentDefinition, validateAgentTools } from "../agent/definition.js";
 
 /** Parse YAML-ish frontmatter from SKILL.md (name + description only). */
 export function parseSkillFrontmatter(content: string): {
@@ -56,12 +56,12 @@ function walkFiles(
 export function importDefinitionFile(
   store: Store,
   filePath: string,
-): WorkerDefinitionSpec {
-  const spec = JSON.parse(readFileSync(filePath, "utf8")) as WorkerDefinitionSpec;
+): AgentDefinitionSpec {
+  const spec = readAgentDefinition(readFileSync(filePath, "utf8"));
   if (!spec.id || !spec.systemPrompt || !Array.isArray(spec.tools)) {
-    throw new Error(`Invalid worker definition: ${filePath}`);
+    throw new Error(`Invalid agent definition: ${filePath}`);
   }
-  validateWorkerTools(spec);
+  validateAgentTools(spec);
   store.catalog.upsertDefinition(spec, true);
   return spec;
 }

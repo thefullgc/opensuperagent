@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { temporaryApp } from "./helpers/harness.js";
 
 describe("fixture flow", () => {
-  it("console → router → worker → completed delivery", async () => {
+  it("console → router → agent → completed delivery", async () => {
     const h = temporaryApp();
     const { app } = h;
     try {
@@ -16,7 +16,7 @@ describe("fixture flow", () => {
       assert.equal(submitted.duplicate, false);
       assert.equal(submitted.decision?.kind, "router");
 
-      // Drive until task completes (router + worker + delivery)
+      // Drive until task completes (router + agent + delivery)
       for (let i = 0; i < 20; i++) {
         await app.pump();
         const tasks = app.store.tasks.list();

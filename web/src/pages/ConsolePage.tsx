@@ -1,3 +1,4 @@
+import { Select } from "@/components/ui/select";
 import { t as tr, useLocale } from "../i18n";
 import {
   useCallback,
@@ -39,32 +40,37 @@ const SUGGESTIONS = [
 ] as const;
 
 export function ConsolePage({
+  draft,
+  setDraft,
+  agentId,
+  setAgentId,
   data,
   onTask,
   onChanged,
 }: {
+  draft: string;
+  setDraft: (value: string) => void;
+  agentId: string;
+  setAgentId: (value: string) => void;
   data: Overview;
   onTask: (id: string) => void;
   onChanged: () => void;
 }) {
   useLocale();
-  // data is part of the page contract; the router model label comes from it.
-  void data;
+
+  const selected = data.definitions.find((d) => d.id === agentId);
   const [entries, setEntries] = useState<ChatEntry[]>([]);
-  const [routerActive, setRouterActive] = useState(false);
-  const [draft, setDraft] = useState("");
+
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [stick, setStick] = useState(true);
   const scrollerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
-  const loadedOnce = useRef(false);
 
   const load = useCallback(async () => {
     try {
       const r = await api.consoleChat();
       setEntries(r.entries);
-      setRouterActive(r.routerActive);
     } catch {
       /* transient */
     }
@@ -72,7 +78,6 @@ export function ConsolePage({
 
   useEffect(() => {
     void load().then(() => {
-      loadedOnce.current = true;
       scrollToBottom(true);
     });
     const timer = setInterval(() => void load(), 4000);
@@ -107,12 +112,16 @@ export function ConsolePage({
 
   async function send() {
     const text = draft.trim();
-    if (!text || busy) return;
+    if (!text || busy || (agentId && !selected)) return;
     setBusy(true);
     setError("");
     try {
-      await api.createTask(text);
+      // Testing a preferred agent should still exercise normal routing.
+      await api.createTask(
+        selected ? tr("ops.prefer", { v0: selected.id }) + "\n" + text : text,
+      );
       setDraft("");
+      setAgentId("");
       if (inputRef.current) {
         inputRef.current.style.height = "auto";
       }
@@ -144,7 +153,7 @@ export function ConsolePage({
     (lastEntry?.role === "user" &&
       lastEntry.tasks.length === 0 &&
       lastEntry.status !== "failed" &&
-      routerActive);
+      (lastEntry.routing === "pending" || lastEntry.routing === "accepted"));
 
   return (
     <div className="console-page">
@@ -154,7 +163,7 @@ export function ConsolePage({
             <div className="object-icon orange">
               <ArrowsSplitIcon size={26} />
             </div>
-            <h2>{tr("console.emptyTitle")}</h2>
+            <h2>{tr("nav.console")}</h2>
             <p className="muted">{tr("console.emptyBody")}</p>
             <div className="console-suggestions">
               {SUGGESTIONS.map((key) => (
@@ -212,7 +221,10 @@ export function ConsolePage({
               </div>
             </li>
           ))}
-          {waiting && !empty && (
+          {waiting && !empty && !busy && data.agent === "unconfigured" && (
+            <li className="ops-pending">{tr("ops.pending")}</li>
+          )}
+          {waiting && !empty && data.agent !== "unconfigured" && (
             <li className="console-msg assistant pending">
               <span className="console-avatar assistant">
                 <ArrowsSplitIcon size={16} weight="bold" />
@@ -220,7 +232,9 @@ export function ConsolePage({
               <div className="console-bubble-wrap">
                 <div className="console-bubble typing">
                   <CircleNotchIcon className="spin" size={15} />
-                  {tr("console.thinking")}
+                  {lastEntry?.routing === "accepted"
+                    ? tr("console.thinking")
+                    : tr("ops.queued")}
                 </div>
               </div>
             </li>
@@ -241,10 +255,38 @@ export function ConsolePage({
         </button>
       )}
       {error && <p className="error-banner">{error}</p>}
+      <div className="console-agent">
+        <RobotIcon size={16} />
+        <Select
+          aria-label={tr("agents.dispatch")}
+          value={agentId}
+          disabled={busy}
+          onValueChange={(next) => setAgentId(next)}
+          options={[
+            { value: "", label: tr("extensions.autoRoute") },
+            ...(agentId && !selected
+              ? [
+                  {
+                    value: agentId,
+                    disabled: true,
+                    label: tr("agents.missing"),
+                  },
+                ]
+              : []),
+            ...data.definitions.map((d) => d.id),
+          ]}
+        />
+        {selected && (
+          <span>
+            {[...selected.skills, ...(selected.mcpServers ?? [])].join(" · ")}
+          </span>
+        )}
+      </div>
       <div className="console-composer">
         <textarea
           ref={inputRef}
           value={draft}
+          readOnly={busy}
           rows={1}
           placeholder={tr("console.placeholder")}
           aria-label={tr("console.placeholder")}
@@ -256,7 +298,7 @@ export function ConsolePage({
         />
         <Button
           type="button"
-          disabled={busy || !draft.trim()}
+          disabled={busy || !draft.trim() || (!!agentId && !selected)}
           onClick={() => void send()}
           aria-label={tr("console.send")}
           title={tr("console.sendHint")}

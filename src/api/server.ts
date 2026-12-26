@@ -10,16 +10,16 @@ import type { App } from "../app.js";
 import { parseListen } from "../config.js";
 import { newId } from "../ids.js";
 import { HttpError, readBody, parseBody } from "../channels/http.js";
-import { SettingsError } from "../settings/store.js";
+import { SettingsError, providerEndpoint } from "../settings/store.js";
 import { LlmClient } from "../llm/client.js";
 import { z, ZodError } from "zod";
 import { ConsoleView } from "./console-view.js";
-import { handleExtensionRoutes } from "./routes-extensions.js";
+import { assignCapability, handleExtensionRoutes, withAgentIds } from "./routes-extensions.js";
 import { importDefinitionFile, importSkillDir } from "../catalog/index.js";
 
 type SseClient = { res: ServerResponse; id: string };
 
-const WorkerDefinitionInput = z.object({
+const AgentDefinitionInput = z.object({
   description: z.string().trim().min(1).max(2_000),
   systemPrompt: z.string().trim().min(1).max(100_000),
   model: z.string().trim().min(1).max(100),
@@ -40,21 +40,22 @@ const WorkerDefinitionInput = z.object({
   canSpawnSubtasks: z.boolean().optional(),
 });
 
-/** Validated custom worker definition; the id comes from the URL. */
-function parseWorkerDefinition(id: string, input: unknown) {
+/** Validated custom agent definition; the id comes from the URL. */
+function parseAgentDefinition(id: string, input: unknown) {
   if (!/^[a-zA-Z0-9_-]{1,60}$/.test(id))
-    throw new HttpError(400, "Worker id must be alphanumeric, dash or underscore");
-  const parsed = WorkerDefinitionInput.parse(input);
+    throw new HttpError(400, "Agent id must be alphanumeric, dash or underscore");
+  const parsed = AgentDefinitionInput.parse(input);
   return {
     id,
     description: parsed.description,
     systemPrompt: parsed.systemPrompt,
     model: parsed.model,
-    tools: parsed.tools,
-    skills: parsed.skills,
+    tools: parsed.skills.length && !parsed.tools.includes("_skill")
+      ? [...parsed.tools, "_skill"] : parsed.tools,
+    skills: [...new Set(parsed.skills)],
     ...(parsed.cli ? { cli: parsed.cli } : {}),
     ...(parsed.modelSelection ? { modelSelection: parsed.modelSelection } : {}),
-    ...(parsed.mcpServers?.length ? { mcpServers: parsed.mcpServers } : {}),
+    ...(parsed.mcpServers?.length ? { mcpServers: [...new Set(parsed.mcpServers)] } : {}),
     ...(parsed.canSpawnSubtasks ? { canSpawnSubtasks: true } : {}),
   };
 }
@@ -159,6 +160,16 @@ export class ApiServer {
     for (const c of this.sseClients) {
       c.res.write(payload);
     }
+  }
+
+  private modelPins() {
+    const { catalog, tasks } = this.app.store;
+    return [
+      ...catalog.listActiveDefinitions().flatMap((d) =>
+        d.modelSelection ? [{ ...d.modelSelection, owner: `agent ${d.id}` }] : []),
+      ...tasks.listOpen().flatMap((t) =>
+        t.definition.modelSelection ? [{ ...t.definition.modelSelection, owner: `task ${t.id}` }] : []),
+    ];
   }
 
   private async handle(
@@ -296,15 +307,22 @@ export class ApiServer {
       if (req.method === "POST" && path === "/api/seed/catalog") {
         const body = z
           .object({
+            onlyMissing: z.boolean().default(false),
             definitions: z.array(z.string().max(60)).max(50).default([]),
             skills: z.array(z.string().max(80)).max(50).default([]),
           })
           .parse(await readJson(req));
-        const result = importSeedSelection(body.definitions, body.skills, this.app);
+        const catalog = this.app.store.catalog;
+        const existingSkills = new Set(catalog.listSkills().map(s => s.name));
+        const result = importSeedSelection(
+          body.definitions.filter(id => !body.onlyMissing || !catalog.getDefinition(id)),
+          body.skills.filter(name => !body.onlyMissing || !existingSkills.has(name)),
+          this.app,
+        );
         this.app.events.emit({
           scope: "system",
           kind: "settings",
-          summary: `Seed catalog imported (${result.definitions.length} workers, ${result.skills.length} skills)`,
+          summary: `Seed catalog imported (${result.definitions.length} agents, ${result.skills.length} skills)`,
         });
         return json(res, 200, result);
       }
@@ -314,7 +332,8 @@ export class ApiServer {
       if (req.method === "GET" && path === "/api/settings")
         return json(res, 200, this.app.settings.snapshot());
       if (req.method === "PUT" && path === "/api/settings/providers") {
-        const result = this.app.settings.saveProvider(await readJson(req));
+        const body = await readJson(req);
+        const result = this.app.settings.saveProvider(body, this.modelPins());
         this.app.events.emit({
           scope: "system",
           kind: "settings",
@@ -327,14 +346,9 @@ export class ApiServer {
         /^\/api\/settings\/providers\/[^/]+$/.test(path)
       ) {
         const providerId = decodeURIComponent(path.split("/")[4]!);
-        const usedBy = this.app.store.catalog
-          .listActiveDefinitions()
-          .find((d) => d.modelSelection?.providerId === providerId);
-        if (usedBy)
-          throw new SettingsError(
-            `Provider is in use by worker ${usedBy.id}`,
-            409,
-          );
+        const pin = this.modelPins().find((p) => p.providerId === providerId);
+        if (pin)
+          throw new SettingsError(`Provider is in use by ${pin.owner}`, 409);
         return json(res, 200, this.app.settings.removeProvider(providerId));
       }
       if (req.method === "PUT" && path === "/api/settings/routing") {
@@ -507,23 +521,16 @@ export class ApiServer {
         const body = z
           .object({
             protocol: z.enum(["openai-compatible", "anthropic"]),
-            baseUrl: z.string().trim().min(1).max(2000),
-            apiKey: z.string().max(500).default(""),
+            baseUrl: providerEndpoint,
+            apiKey: z.string().max(4096).default(""),
             providerId: z.string().max(60).default(""),
             model: z.string().trim().max(200).default(""),
             action: z.enum(["models", "test"]).default("models"),
           })
           .parse(await readJson(req));
-        // An empty key falls back to the stored key of that provider, so
-        // editing a provider does not require re-entering the secret.
-        let apiKey = body.apiKey;
-        if (!apiKey && body.providerId) {
-          try {
-            apiKey = this.app.settings.provider(body.providerId).apiKey;
-          } catch {
-            apiKey = "";
-          }
-        }
+        const apiKey = body.apiKey || (body.providerId
+          ? this.app.settings.providerKey(body.providerId, body.baseUrl)
+          : "");
         const client = new LlmClient({
           provider: body.providerId || "probe",
           protocol: body.protocol,
@@ -597,7 +604,24 @@ export class ApiServer {
         return json(res, 200, { ok: true });
       }
 
+      if (req.method === "POST" && /^\/api\/deliveries\/[^/]+\/retry$/.test(path)) {
+        const id = path.split("/")[3]!;
+        const { updatedAt } = z.object({ updatedAt: z.string() }).parse(await readJson(req));
+        if (!this.app.store.deliveries.requeueFailed(id, updatedAt))
+          return json(res, 409, { error: "Delivery changed or is not confirmed failed" });
+        this.app.events.emit({
+          scope: "system", kind: "delivery_retry", summary: `Retry requested for ${id}`,
+          payload: { deliveryId: id },
+        });
+        this.app.requestPump();
+        return json(res, 200, { ok: true });
+      }
       const view = new ConsoleView(this.app);
+      if (req.method === "GET" && path === "/api/deliveries/issues") {
+        const offset = Number(url.searchParams.get("offset") ?? 0);
+        if (!Number.isSafeInteger(offset) || offset < 0) throw new HttpError(400, "Invalid offset");
+        return json(res, 200, { deliveries: view.deliveryIssues(offset) });
+      }
       if (
         await handleExtensionRoutes({
           app: this.app,
@@ -632,7 +656,7 @@ export class ApiServer {
         return json(
           res,
           200,
-          view.messages(url.searchParams.get("source") || undefined, offset),
+          view.messages(url.searchParams.get("source") || undefined, offset, (url.searchParams.get("q") ?? "").slice(0, 200)),
         );
       }
       if (req.method === "GET" && path.match(/^\/api\/tasks\/[^/]+\/flow$/)) {
@@ -663,19 +687,23 @@ export class ApiServer {
           .object({
             description: z.string().trim().min(1).max(2_000),
             body: z.string().max(200_000).default(""),
+            agentIds: z.array(z.string().min(1)).optional(),
           })
-          .parse(await readJson(req));
+          .parse(withAgentIds(await readJson(req)));
         const existing = this.app.store.catalog.getSkillFiles(name);
         const skillMd =
-          `---\nname: ${name}\ndescription: ${body.description}\n---\n\n` +
+          `---\nname: ${name}\ndescription: ${JSON.stringify(body.description)}\n---\n\n` +
           body.body.replace(/^\n+/, "");
         const files = [
           { path: "SKILL.md", content: Buffer.from(skillMd, "utf8"), mode: 0o644 },
           // Other files of an existing skill are preserved untouched.
           ...existing.filter((f) => f.path !== "SKILL.md"),
         ];
-        this.app.store.catalog.upsertSkill(name, body.description);
-        this.app.store.catalog.replaceSkillFiles(name, files);
+        this.app.store.transaction(() => {
+          if (body.agentIds) assignCapability(this.app, "skills", name, body.agentIds);
+          this.app.store.catalog.upsertSkill(name, body.description);
+          this.app.store.catalog.replaceSkillFiles(name, files);
+        });
         this.app.events.emit({
           scope: "system",
           kind: "settings",
@@ -690,7 +718,11 @@ export class ApiServer {
           .listSkills()
           .find((item) => item.name === name);
         if (!skill) return json(res, 404, { error: "not found" });
-        this.app.store.catalog.deleteSkill(name);
+        const { store } = this.app;
+        store.transaction(() => {
+          assignCapability(this.app, "skills", name, [], true);
+          store.catalog.deleteSkill(name);
+        });
         this.app.events.emit({
           scope: "system",
           kind: "settings",
@@ -722,7 +754,10 @@ export class ApiServer {
         const body = await readJson(req);
         const text = String(body.text ?? body.objective ?? "");
         if (!text) return json(res, 400, { error: "text required" });
-        const result = this.app.submitConsole({ text });
+        const definition = z.string().trim().min(1).max(60).optional().parse(body.definition);
+        if (definition && !this.app.store.catalog.listActiveDefinitions().some(d => d.id === definition))
+          throw new HttpError(400, "Unknown or inactive agent: " + definition);
+        const result = this.app.submitConsole({ text, definition });
         void this.app.pump();
         return json(res, 201, result);
       }
@@ -783,13 +818,20 @@ export class ApiServer {
         /^\/api\/definitions\/[^/]+$/.test(path)
       ) {
         const id = decodeURIComponent(path.split("/")[3]!);
-        const spec = parseWorkerDefinition(id, await readJson(req));
+        const spec = parseAgentDefinition(id, await readJson(req));
+        const availableSkills = new Set(this.app.store.catalog.listSkills().map(s => s.name));
+        for (const name of spec.skills) {
+          if (!availableSkills.has(name)) throw new HttpError(400, "Unknown skill: " + name);
+        }
+        for (const id of spec.mcpServers ?? []) {
+          if (!this.app.settings.mcpServer(id)) throw new HttpError(400, "Unknown app service: " + id);
+        }
         validateModelSelection(this.app, spec);
         this.app.store.catalog.upsertDefinition(spec);
         this.app.events.emit({
           scope: "system",
           kind: "settings",
-          summary: `Worker definition ${id} saved`,
+          summary: `Agent ${id} saved`,
         });
         return json(res, 200, { definitions: this.app.store.catalog.listActiveDefinitions() });
       }
@@ -803,14 +845,14 @@ export class ApiServer {
           .listOpen()
           .find((task) => task.definition.id === id);
         if (open)
-          throw new HttpError(409, `Worker ${id} still has open tasks`);
+          throw new HttpError(409, `Agent ${id} still has open tasks`);
         const existing = this.app.store.catalog.getDefinition(id);
         if (!existing) return json(res, 404, { error: "not found" });
         this.app.store.catalog.setActive(id, false);
         this.app.events.emit({
           scope: "system",
           kind: "settings",
-          summary: `Worker definition ${id} deactivated`,
+          summary: `Agent ${id} deactivated`,
         });
         return json(res, 200, { definitions: this.app.store.catalog.listActiveDefinitions() });
       }
@@ -946,9 +988,9 @@ export class ApiServer {
     const ageSeconds = (oldest?: string | null) =>
       oldest ? Math.max(0, Math.round((now - Date.parse(oldest)) / 1000)) : 0;
     const router = queues.find((q) => q.target === "router");
-    const workerQueues = queues.filter((q) => q.target !== "router");
-    const workerPending = workerQueues.reduce((sum, q) => sum + q.count, 0);
-    const workerOldest = workerQueues
+    const agentQueues = queues.filter((q) => q.target !== "router");
+    const agentPending = agentQueues.reduce((sum, q) => sum + q.count, 0);
+    const agentOldest = agentQueues
       .map((q) => q.oldest)
       .sort()[0];
     const pendingDeliveries = this.app.store.deliveries.listPending();
@@ -978,12 +1020,12 @@ export class ApiServer {
     }));
 
     const routerAge = ageSeconds(router?.oldest);
-    const workerAge = ageSeconds(workerOldest);
+    const agentAge = ageSeconds(agentOldest);
     const deliveryAge = ageSeconds(deliveryOldest);
     // Inputs are pumped every ~400ms: anything pending for over a minute
     // means the runtime cannot process it (broken config, exhausted budget).
     const stuck =
-      routerAge > 60 || workerAge > 60 || deliveryAge > 300;
+      routerAge > 60 || agentAge > 60 || deliveryAge > 300;
     const status =
       this.app.agentMode === "unconfigured"
         ? "unconfigured"
@@ -998,7 +1040,7 @@ export class ApiServer {
       status,
       queues: {
         router: { pending: router?.count ?? 0, oldestSeconds: routerAge },
-        workers: { pending: workerPending, oldestSeconds: workerAge },
+        agents: { pending: agentPending, oldestSeconds: agentAge },
         deliveries: {
           pending: pendingDeliveries.length,
           oldestSeconds: deliveryAge,
@@ -1009,8 +1051,8 @@ export class ApiServer {
         router: routing?.router
           ? `${routing.router.providerId}/${routing.router.model}`
           : null,
-        worker: routing?.worker
-          ? `${routing.worker.providerId}/${routing.worker.model}`
+        agent: routing?.agent
+          ? `${routing.agent.providerId}/${routing.agent.model}`
           : null,
       },
     };
@@ -1129,10 +1171,10 @@ const SEED_ROOT = resolve(__dirname, "..", "..", "seed");
 
 /** Catalog of importable seed entries, for the setup wizard. */
 function seedCatalog(): {
-  definitions: { id: string; description: string; skills: string[] }[];
+  definitions: { id: string; description: string; skills: string[]; shell: boolean; delegate: boolean }[];
   skills: { name: string; description: string }[];
 } {
-  const definitions: { id: string; description: string; skills: string[] }[] = [];
+  const definitions: { id: string; description: string; skills: string[]; shell: boolean; delegate: boolean }[] = [];
   const skills: { name: string; description: string }[] = [];
   try {
     for (const file of readdirSync(join(SEED_ROOT, "definitions"))) {
@@ -1140,11 +1182,13 @@ function seedCatalog(): {
       try {
         const spec = JSON.parse(
           readFileSync(join(SEED_ROOT, "definitions", file), "utf8"),
-        ) as { id?: string; description?: string; skills?: string[] };
+        ) as { id?: string; description?: string; skills?: string[]; cli?: {allowShell?: boolean}; canSpawnSubtasks?: boolean };
         if (spec.id)
           definitions.push({
             id: spec.id,
             description: spec.description ?? "",
+            shell: spec.cli?.allowShell === true,
+            delegate: spec.canSpawnSubtasks === true,
             skills: Array.isArray(spec.skills) ? spec.skills : [],
           });
       } catch {

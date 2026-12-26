@@ -429,7 +429,7 @@ it("routes cli and CommandRunner through the selected shell without mixing them"
   const calls = recordShell(h.app);
   try {
     const id = h.task();
-    await h.app.workerLoop.tick(id);
+    await h.app.agentLoop.tick(id);
     const prompt = JSON.stringify(h.requests);
     assert.match(prompt, /stopped after 10 minutes/);
     assert.match(prompt, /pass 0 to disable/);

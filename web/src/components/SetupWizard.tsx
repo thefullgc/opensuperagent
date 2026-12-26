@@ -1,3 +1,6 @@
+import { SecretInput } from "@/components/ui/secret-input";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Select } from "@/components/ui/select";
 import { t as tr, useLocale } from "../i18n";
 import { useEffect, useState, type FormEvent } from "react";
 import {
@@ -11,19 +14,21 @@ import {
   RocketLaunchIcon,
   CpuIcon,
 } from "@phosphor-icons/react";
-import {
-  api,
-  setToken,
-  type ProviderConfig,
-  type SetupStatus,
-} from "../api";
+import { probeError } from "../lib/providers";
+import { api, setToken, type SetupStatus } from "../api";
 import { invalidateSettings } from "../lib/modelref";
 import { PROVIDER_PRESETS } from "../lib/presets";
 import { Button } from "./ui/button";
 
-const STEPS = ["account", "provider", "channel", "workers", "skills", "done"] as const;
+const STEPS = [
+  "account",
+  "provider",
+  "channel",
+  "agents",
+  "skills",
+  "done",
+] as const;
 type Step = (typeof STEPS)[number];
-
 
 export function SetupWizard({
   status,
@@ -33,10 +38,12 @@ export function SetupWizard({
   onDone: () => void;
 }) {
   useLocale();
-  const [step, setStep] = useState<Step>(status.hasOwner ? "provider" : "account");
+  const [step, setStep] = useState<Step>(
+    status.hasOwner ? "provider" : "account",
+  );
   const [error, setError] = useState("");
   const [skipped, setSkipped] = useState<string[]>(status.skipped);
-  const [workerChoice, setWorkerChoice] = useState<string[]>([]);
+  const [agentChoice, setAgentChoice] = useState<string[]>([]);
 
   const stepIndex = STEPS.indexOf(step);
   const next = () => setStep(STEPS[Math.min(stepIndex + 1, STEPS.length - 1)]!);
@@ -64,15 +71,17 @@ export function SetupWizard({
             <div
               key={id}
               className={`setup-step ${id === step ? "current" : ""} ${
-                stepIndex > i || (id === "account" && status.hasOwner) ? "past" : ""
+                stepIndex > i || (id === "account" && status.hasOwner)
+                  ? "past"
+                  : ""
               }`}
             >
               <span className="setup-step-dot">
-                {stepIndex > i || (id === "account" && status.hasOwner) ? (
-                  skipped.includes(id) ? "–" : "✓"
-                ) : (
-                  i + 1
-                )}
+                {stepIndex > i || (id === "account" && status.hasOwner)
+                  ? skipped.includes(id)
+                    ? "–"
+                    : "✓"
+                  : i + 1}
               </span>
               <span>{tr(`setup.step.${id}`)}</span>
               {skipped.includes(id) && stepIndex > i && (
@@ -92,23 +101,35 @@ export function SetupWizard({
               }}
             />
           )}
-          {step === "provider" && <ProviderStep onDone={() => next()} onSkip={() => skip("provider")} onBack={back} />}
-          {step === "channel" && <ChannelStep onDone={() => next()} onSkip={() => skip("channel")} onBack={back} />}
-          {step === "workers" && (
+          {step === "provider" && (
+            <ProviderStep
+              onDone={() => next()}
+              onSkip={() => skip("provider")}
+              onBack={back}
+            />
+          )}
+          {step === "channel" && (
+            <ChannelStep
+              onDone={() => next()}
+              onSkip={() => skip("channel")}
+              onBack={back}
+            />
+          )}
+          {step === "agents" && (
             <CatalogStep
-              kind="workers"
+              kind="agents"
               onDone={(selected) => {
-                setWorkerChoice(selected);
+                setAgentChoice(selected);
                 next();
               }}
-              onSkip={() => skip("workers")}
+              onSkip={() => skip("agents")}
               onBack={back}
             />
           )}
           {step === "skills" && (
             <CatalogStep
               kind="skills"
-              workerChoice={workerChoice}
+              agentChoice={agentChoice}
               onDone={() => next()}
               onSkip={() => skip("skills")}
               onBack={back}
@@ -157,7 +178,11 @@ function AccountStep({
   onError: (e: string) => void;
 }) {
   useLocale();
-  const [draft, setDraft] = useState({ username: "", password: "", confirm: "" });
+  const [draft, setDraft] = useState({
+    username: "",
+    password: "",
+    confirm: "",
+  });
   const [busy, setBusy] = useState(false);
   const mismatch = draft.confirm.length > 0 && draft.password !== draft.confirm;
   const submit = async (e: FormEvent) => {
@@ -197,7 +222,7 @@ function AccountStep({
       <label>
         {tr("setup.account.password")}
         <small>{tr("setup.account.passwordHint")}</small>
-        <input
+        <SecretInput
           required
           type="password"
           minLength={8}
@@ -208,17 +233,22 @@ function AccountStep({
       </label>
       <label>
         {tr("setup.account.confirm")}
-        <input
+        <SecretInput
           required
           type="password"
           autoComplete="new-password"
           value={draft.confirm}
           onChange={(e) => setDraft({ ...draft, confirm: e.target.value })}
         />
-        {mismatch && <small className="field-error">{tr("setup.account.mismatch")}</small>}
+        {mismatch && (
+          <small className="field-error">{tr("setup.account.mismatch")}</small>
+        )}
       </label>
       <StepNav>
-        <Button type="submit" disabled={busy || mismatch || draft.password.length < 8}>
+        <Button
+          type="submit"
+          disabled={busy || mismatch || draft.password.length < 8}
+        >
           {busy ? tr("common.saving") : tr("setup.account.create")}
         </Button>
       </StepNav>
@@ -226,9 +256,19 @@ function AccountStep({
   );
 }
 
-function ProviderStep({ onDone, onSkip, onBack }: { onDone: () => void; onSkip: () => void; onBack: () => void }) {
+function ProviderStep({
+  onDone,
+  onSkip,
+  onBack,
+}: {
+  onDone: () => void;
+  onSkip: () => void;
+  onBack: () => void;
+}) {
   useLocale();
-  const [preset, setPreset] = useState(() => PROVIDER_PRESETS.findIndex((p) => p.key === "deepseek"));
+  const [preset, setPreset] = useState(() =>
+    PROVIDER_PRESETS.findIndex((p) => p.key === "deepseek"),
+  );
   const [draft, setDraft] = useState(() => {
     const initial = PROVIDER_PRESETS.find((p) => p.key === "deepseek")!;
     return { name: initial.name, baseUrl: initial.baseUrl, apiKey: "" };
@@ -236,14 +276,41 @@ function ProviderStep({ onDone, onSkip, onBack }: { onDone: () => void; onSkip: 
   const [models, setModels] = useState<string[]>([]);
   const [selected, setSelected] = useState<string[]>([]);
   const [routerModel, setRouterModel] = useState("");
-  const [workerModel, setWorkerModel] = useState("");
+  const [agentModel, setAgentModel] = useState("");
   const [busy, setBusy] = useState("");
-  const [notice, setNotice] = useState<{ text: string; error?: boolean } | null>(null);
+  const [notice, setNotice] = useState<{
+    text: string;
+    error?: boolean;
+  } | null>(null);
 
+  const [manual, setManual] = useState("");
+  const attached = [
+    ...new Set([
+      ...selected,
+      ...manual
+        .split(/[,，]/)
+        .map((id) => id.trim())
+        .filter(Boolean),
+    ]),
+  ];
+  function resetModels() {
+    setNotice(null);
+    setModels([]);
+    setSelected([]);
+    setRouterModel("");
+    setAgentModel("");
+    setManual("");
+  }
   const choosePreset = (index: number) => {
+    if (index === preset) return;
+    resetModels();
     setPreset(index);
     const p = PROVIDER_PRESETS[index]!;
-    setDraft((d) => ({ ...d, name: p.name, baseUrl: p.baseUrl }));
+    setDraft({
+      name: p.baseUrl ? tr(p.name) : "",
+      baseUrl: p.baseUrl,
+      apiKey: "",
+    });
   };
 
   const probe = async () => {
@@ -257,12 +324,20 @@ function ProviderStep({ onDone, onSkip, onBack }: { onDone: () => void; onSkip: 
         action: "models",
       });
       setModels(result.models);
-      setSelected(result.models.slice(0, 5));
-      if (!routerModel && result.models[0]) setRouterModel(result.models[0]);
-      if (!workerModel && result.models[0]) setWorkerModel(result.models[0]);
-      setNotice({ text: tr("model.modelsFound", { v0: result.models.length }) });
+      setSelected(result.models.slice(0, 1));
+      setRouterModel(result.models[0] ?? "");
+      setAgentModel(result.models[0] ?? "");
+      setNotice({
+        text: result.models.length
+          ? tr("model.modelsFound", { v0: result.models.length })
+          : tr("model.notFound"),
+        error: !result.models.length,
+      });
     } catch (e) {
-      setNotice({ text: e instanceof Error ? e.message : String(e), error: true });
+      setNotice({
+        text: probeError(e),
+        error: true,
+      });
     } finally {
       setBusy("");
     }
@@ -273,30 +348,40 @@ function ProviderStep({ onDone, onSkip, onBack }: { onDone: () => void; onSkip: 
     setBusy("save");
     setNotice(null);
     try {
-      const id = draft.name.toLowerCase().replace(/[^a-z0-9_-]+/g, "-") || "default";
-      const model = routerModel || selected[0] || models[0] || "";
-      const worker = workerModel || model;
+      const id =
+        draft.name
+          .toLowerCase()
+          .replace(/[^a-z0-9_-]+/g, "-")
+          .replace(/^-+|-+$/g, "")
+          .slice(0, 60) || "provider-" + Date.now().toString(36);
+      if (
+        !attached.length ||
+        attached.length > 200 ||
+        attached.some((m) => m.length > 200)
+      ) {
+        setNotice({ text: tr("model.limit"), error: true });
+        return;
+      }
+      const router = attached.includes(routerModel) ? routerModel : attached[0];
+      const agent = attached.includes(agentModel) ? agentModel : router;
       await api.saveProvider({
         id,
         name: draft.name,
-        protocol: PROVIDER_PRESETS[preset]!.protocol as ProviderConfig["protocol"],
+        protocol: PROVIDER_PRESETS[preset]!.protocol,
         baseUrl: draft.baseUrl,
-        apiKey: draft.apiKey,
-        models: selected.length ? selected : model ? [model] : [],
+        apiKey: draft.apiKey.trim(),
+        models: attached,
         maxTokens: 8192,
+        createOnly: true,
+        initialModels: router && agent ? { router, agent } : undefined,
       });
-      const settings = await api.settings();
-      if (model) {
-        await api.saveRouting({
-          ...settings.routing,
-          router: { providerId: id, model },
-          worker: { providerId: id, model: worker },
-        });
-      }
       invalidateSettings();
       onDone();
     } catch (err) {
-      setNotice({ text: err instanceof Error ? err.message : String(err), error: true });
+      setNotice({
+        text: probeError(err),
+        error: true,
+      });
     } finally {
       setBusy("");
     }
@@ -304,70 +389,89 @@ function ProviderStep({ onDone, onSkip, onBack }: { onDone: () => void; onSkip: 
 
   return (
     <form className="settings-form" onSubmit={save}>
-      <h2>
-        <CpuIcon size={20} />
-        {tr("setup.provider.title")}
-      </h2>
-      <p className="muted">{tr("setup.provider.body")}</p>
-      <label>
-        {tr("model.quickSetup")}
-        <select value={preset} onChange={(e) => choosePreset(Number(e.target.value))}>
-          {PROVIDER_PRESETS.map((p, i) => (
-            <option key={p.key} value={i}>
-              {p.name}
-            </option>
-          ))}
-        </select>
-      </label>
-      <div className="form-columns">
+      <fieldset className="settings-form" disabled={!!busy}>
+        <h2>
+          <CpuIcon size={20} />
+          {tr("setup.provider.title")}
+        </h2>
+        <p className="muted">{tr("setup.provider.body")}</p>
         <label>
-          {tr("model.name")}
-          <input
-            required
-            value={draft.name}
-            onChange={(e) => setDraft({ ...draft, name: e.target.value })}
+          {tr("model.quickSetup")}
+          <Select
+            value={preset}
+            onValueChange={(next) => choosePreset(Number(next))}
+            options={PROVIDER_PRESETS.map((p, i) => ({
+              value: i,
+              label: tr(p.name),
+            }))}
           />
         </label>
+        <div className="form-columns">
+          <label>
+            {tr("model.name")}
+            <input
+              required
+              value={draft.name}
+              onChange={(e) => setDraft({ ...draft, name: e.target.value })}
+            />
+          </label>
+          <label>
+            Base URL
+            <input
+              required
+              type="url"
+              value={draft.baseUrl}
+              onChange={(e) => {
+                resetModels();
+                setDraft({ ...draft, baseUrl: e.target.value });
+              }}
+            />
+          </label>
+        </div>
         <label>
-          Base URL
-          <input
-            required
-            type="url"
-            value={draft.baseUrl}
-            onChange={(e) => setDraft({ ...draft, baseUrl: e.target.value })}
+          API Key
+          <SecretInput
+            type="password"
+            autoComplete="off"
+            value={draft.apiKey}
+            onChange={(e) => {
+              resetModels();
+              setDraft({ ...draft, apiKey: e.target.value });
+            }}
+            placeholder={tr("model.apiKeyPlaceholder")}
           />
         </label>
-      </div>
-      <label>
-        API Key
-        <input
-          type="password"
-          autoComplete="off"
-          value={draft.apiKey}
-          onChange={(e) => setDraft({ ...draft, apiKey: e.target.value })}
-          placeholder={tr("model.apiKeyPlaceholder")}
-        />
-      </label>
-      <div className="form-action-row">
-        <Button
-          type="button"
-          variant="outline"
-          disabled={!!busy || !draft.baseUrl.trim()}
-          onClick={() => void probe()}
-        >
-          <LightningIcon className={busy === "probe" ? "spin" : ""} />
-          {tr("setup.provider.probe")}
-        </Button>
-      </div>
-      {models.length > 0 && (
-        <>
+        <div className="form-action-row">
+          <Button
+            type="button"
+            variant="outline"
+            disabled={!!busy || !draft.baseUrl.trim()}
+            onClick={() => void probe()}
+          >
+            <LightningIcon className={busy === "probe" ? "spin" : ""} />
+            {tr("setup.provider.probe")}
+          </Button>
+        </div>
+        <label>
+          {tr("model.modelId")}
+          <input
+            value={manual}
+            disabled={!!busy}
+            placeholder={tr("model.manual")}
+            onChange={(e) => setManual(e.target.value)}
+          />
+        </label>
+        {models.length > 0 && (
           <fieldset className="agent-checks">
             <legend>{tr("setup.provider.models")}</legend>
             <div className="check-list">
               {models.map((model) => (
                 <label key={model} className="check-row">
-                  <input
-                    type="checkbox"
+                  <Checkbox
+                    disabled={
+                      !!busy ||
+                      (!selected.includes(model) && selected.length >= 200)
+                    }
                     checked={selected.includes(model)}
                     onChange={(e) =>
                       setSelected(
@@ -382,38 +486,46 @@ function ProviderStep({ onDone, onSkip, onBack }: { onDone: () => void; onSkip: 
               ))}
             </div>
           </fieldset>
-          <label>
-            {tr("setup.provider.routerModel")}
-            <small>{tr("setup.provider.routerModelHint")}</small>
-            <select value={routerModel} onChange={(e) => setRouterModel(e.target.value)}>
-              {(selected.length ? selected : models).map((model) => (
-                <option key={model} value={model}>
-                  {model}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            {tr("setup.provider.workerModel")}
-            <small>{tr("setup.provider.workerModelHint")}</small>
-            <select value={workerModel} onChange={(e) => setWorkerModel(e.target.value)}>
-              {(selected.length ? selected : models).map((model) => (
-                <option key={model} value={model}>
-                  {model}
-                </option>
-              ))}
-            </select>
-          </label>
-        </>
-      )}
-      {notice && (
-        <div className={notice.error ? "error-banner" : "save-notice"}>
-          {!notice.error && <CheckCircleIcon size={15} />}
-          {notice.text}
-        </div>
-      )}
+        )}
+        {attached.length > 0 && (
+          <>
+            <label>
+              {tr("setup.provider.routerModel")}
+              <small>{tr("setup.provider.routerModelHint")}</small>
+              <Select
+                value={
+                  attached.includes(routerModel)
+                    ? routerModel
+                    : (attached[0] ?? "")
+                }
+                onValueChange={(next) => setRouterModel(next)}
+                options={attached}
+              />
+            </label>
+            <label>
+              {tr("setup.provider.agentModel")}
+              <small>{tr("setup.provider.agentModelHint")}</small>
+              <Select
+                value={
+                  attached.includes(agentModel)
+                    ? agentModel
+                    : (attached[0] ?? "")
+                }
+                onValueChange={(next) => setAgentModel(next)}
+                options={attached}
+              />
+            </label>
+          </>
+        )}
+        {notice && (
+          <div className={notice.error ? "error-banner" : "save-notice"}>
+            {!notice.error && <CheckCircleIcon size={15} />}
+            {notice.text}
+          </div>
+        )}
+      </fieldset>
       <StepNav onSkip={onSkip} onBack={onBack}>
-        <Button type="submit" disabled={!!busy}>
+        <Button type="submit" disabled={!!busy || !attached.length}>
           {busy === "save" ? tr("common.saving") : tr("setup.provider.save")}
         </Button>
       </StepNav>
@@ -421,13 +533,36 @@ function ProviderStep({ onDone, onSkip, onBack }: { onDone: () => void; onSkip: 
   );
 }
 
-function ChannelStep({ onDone, onSkip, onBack }: { onDone: () => void; onSkip: () => void; onBack: () => void }) {
+function ChannelStep({
+  onDone,
+  onSkip,
+  onBack,
+}: {
+  onDone: () => void;
+  onSkip: () => void;
+  onBack: () => void;
+}) {
   useLocale();
-  const [choice, setChoice] = useState<"none" | "github" | "feishu" | "webhook">("none");
+  const [choice, setChoice] = useState<
+    "none" | "github" | "feishu" | "webhook"
+  >("none");
   const [github, setGithub] = useState({ token: "", repo: "", actor: "" });
-  const [feishu, setFeishu] = useState({ appId: "", appSecret: "", chatId: "" });
+  const [feishu, setFeishu] = useState({
+    appId: "",
+    appSecret: "",
+    chatId: "",
+    botOpenId: "",
+  });
+  const [hook, setHook] = useState({
+    secret: "",
+    callbackUrl: "",
+    outboundSecret: "",
+  });
   const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState<{ text: string; error?: boolean } | null>(null);
+  const [notice, setNotice] = useState<{
+    text: string;
+    error?: boolean;
+  } | null>(null);
 
   const save = async (e: FormEvent) => {
     e.preventDefault();
@@ -440,22 +575,26 @@ function ChannelStep({ onDone, onSkip, onBack }: { onDone: () => void; onSkip: (
           receiveMode: "polling",
           token: github.token,
           repos: github.repo ? [github.repo] : [],
-          actors: github.actor ? [github.actor] : ["*"],
+          actors: [github.actor.trim()],
         });
       } else if (choice === "feishu") {
         await api.saveAdapter("feishu", {
           enabled: true,
           appId: feishu.appId,
           appSecret: feishu.appSecret,
-          chats: feishu.chatId ? [feishu.chatId] : [],
+          receiveMode: "websocket",
+          chats: [feishu.chatId.trim()],
+          botOpenId: feishu.botOpenId.trim(),
         });
       } else if (choice === "webhook") {
-        const secret = (crypto.randomUUID?.() ?? `${Date.now()}${Math.random()}`).replace(/-/g, "");
-        await api.saveAdapter("webhook", { enabled: true, secret });
+        await api.saveAdapter("webhook", { enabled: true, ...hook });
       }
       onDone();
     } catch (err) {
-      setNotice({ text: err instanceof Error ? err.message : String(err), error: true });
+      setNotice({
+        text: err instanceof Error ? err.message : String(err),
+        error: true,
+      });
     } finally {
       setBusy(false);
     }
@@ -469,7 +608,7 @@ function ChannelStep({ onDone, onSkip, onBack }: { onDone: () => void; onSkip: (
       </h2>
       <p className="muted">{tr("setup.channel.body")}</p>
       <div className="setup-channel-grid">
-        {(["none", "github", "feishu", "webhook"] as const).map((id) => (
+        {(["feishu", "github", "webhook", "none"] as const).map((id) => (
           <button
             type="button"
             key={id}
@@ -485,7 +624,7 @@ function ChannelStep({ onDone, onSkip, onBack }: { onDone: () => void; onSkip: (
         <>
           <label>
             {tr("setup.channel.githubToken")}
-            <input
+            <SecretInput
               type="password"
               required
               value={github.token}
@@ -505,9 +644,13 @@ function ChannelStep({ onDone, onSkip, onBack }: { onDone: () => void; onSkip: (
             <label>
               {tr("setup.channel.githubActor")}
               <input
-                placeholder="*"
+                required
+                pattern="[A-Za-z0-9\-]+"
+                placeholder="octocat"
                 value={github.actor}
-                onChange={(e) => setGithub({ ...github, actor: e.target.value })}
+                onChange={(e) =>
+                  setGithub({ ...github, actor: e.target.value })
+                }
               />
             </label>
           </div>
@@ -521,33 +664,75 @@ function ChannelStep({ onDone, onSkip, onBack }: { onDone: () => void; onSkip: (
               <input
                 required
                 value={feishu.appId}
-                onChange={(e) => setFeishu({ ...feishu, appId: e.target.value })}
+                onChange={(e) =>
+                  setFeishu({ ...feishu, appId: e.target.value })
+                }
               />
             </label>
             <label>
               App Secret
-              <input
+              <SecretInput
                 required
                 type="password"
                 value={feishu.appSecret}
-                onChange={(e) => setFeishu({ ...feishu, appSecret: e.target.value })}
+                onChange={(e) =>
+                  setFeishu({ ...feishu, appSecret: e.target.value })
+                }
               />
             </label>
           </div>
           <label>
             {tr("setup.channel.feishuChat")}
             <input
+              required
+              placeholder="oc_..."
               value={feishu.chatId}
               onChange={(e) => setFeishu({ ...feishu, chatId: e.target.value })}
             />
           </label>
+          <label>
+            {tr("adapter.field.feishuBotOpenId")}
+            <small>{tr("ops.groupHint")}</small>
+            <input
+              placeholder="ou_..."
+              value={feishu.botOpenId}
+              onChange={(e) =>
+                setFeishu({ ...feishu, botOpenId: e.target.value })
+              }
+            />
+          </label>
         </>
       )}
-      {choice === "webhook" && <p className="muted">{tr("setup.channel.webhookNote")}</p>}
+      {choice === "webhook" && (
+        <>
+          <p className="muted">{tr("setup.channel.webhookNote")}</p>
+          {(["secret", "callbackUrl", "outboundSecret"] as const).map((key) => (
+            <label key={key}>
+              {tr(
+                key === "secret"
+                  ? "adapter.field.webhookSecret"
+                  : key === "callbackUrl"
+                    ? "adapter.field.webhookCallback"
+                    : "adapter.field.webhookOutbound",
+              )}
+              <SecretInput
+                required
+                type={key === "callbackUrl" ? "url" : "password"}
+                value={hook[key]}
+                onChange={(e) => setHook({ ...hook, [key]: e.target.value })}
+              />
+            </label>
+          ))}
+        </>
+      )}
       {notice && <div className="error-banner">{notice.text}</div>}
       <StepNav onSkip={onSkip} onBack={onBack}>
         <Button type="submit" disabled={busy}>
-          {busy ? tr("common.saving") : choice === "none" ? tr("setup.next") : tr("setup.channel.save")}
+          {busy
+            ? tr("common.saving")
+            : choice === "none"
+              ? tr("setup.next")
+              : tr("setup.channel.save")}
         </Button>
       </StepNav>
     </form>
@@ -556,14 +741,14 @@ function ChannelStep({ onDone, onSkip, onBack }: { onDone: () => void; onSkip: (
 
 function CatalogStep({
   kind,
-  workerChoice = [],
+  agentChoice = [],
   onDone,
   onSkip,
   onBack,
 }: {
-  kind: "workers" | "skills";
-  /** Workers chosen in the previous step; their skill refs are preselected. */
-  workerChoice?: string[];
+  kind: "agents" | "skills";
+  /** Agents chosen in the previous step; their skill refs are preselected. */
+  agentChoice?: string[];
   onDone: (selected: string[]) => void;
   onSkip: () => void;
   onBack: () => void;
@@ -575,35 +760,50 @@ function CatalogStep({
   } | null>(null);
   const [selected, setSelected] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState<{ text: string; error?: boolean } | null>(null);
-  const recommended = kind === "workers" ? ["coding", "research"] : [];
+  const [notice, setNotice] = useState<{
+    text: string;
+    error?: boolean;
+  } | null>(null);
+  const recommended =
+    kind === "agents" ? ["coding", "research", "coordinator"] : [];
 
   useEffect(() => {
     void api.seedCatalog().then((c) => {
       setCatalog(c);
-      if (kind === "workers") {
-        setSelected(c.definitions.map((d) => d.id).filter((e) => recommended.includes(e)));
+      if (kind === "agents") {
+        setSelected(
+          c.definitions.map((d) => d.id).filter((e) => recommended.includes(e)),
+        );
       } else {
-        // Skills referenced by the workers chosen one step earlier are
+        // Skills referenced by the agents chosen one step earlier are
         // preselected; anything else stays opt-in.
         const referenced = new Set(
           c.definitions
-            .filter((d) => workerChoice.includes(d.id))
+            .filter((d) => agentChoice.includes(d.id))
             .flatMap((d) => d.skills),
         );
-        setSelected(c.skills.map((sk) => sk.name).filter((name) => referenced.has(name)));
+        setSelected(
+          c.skills.map((sk) => sk.name).filter((name) => referenced.has(name)),
+        );
       }
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const entries = kind === "workers"
-    ? (catalog?.definitions ?? []).map((d) => ({ key: d.id, description: d.description }))
-    : (catalog?.skills ?? []).map((sk) => ({ key: sk.name, description: sk.description }));
+  const entries =
+    kind === "agents"
+      ? (catalog?.definitions ?? []).map((d) => ({
+          key: d.id,
+          description: d.description,
+        }))
+      : (catalog?.skills ?? []).map((sk) => ({
+          key: sk.name,
+          description: sk.description,
+        }));
   const referencedSkills = new Set(
     kind === "skills"
       ? (catalog?.definitions ?? [])
-          .filter((d) => workerChoice.includes(d.id))
+          .filter((d) => agentChoice.includes(d.id))
           .flatMap((d) => d.skills)
       : [],
   );
@@ -613,11 +813,14 @@ function CatalogStep({
     setNotice(null);
     try {
       await api.importSeed(
-        kind === "workers" ? { definitions: selected } : { skills: selected },
+        kind === "agents" ? { definitions: selected } : { skills: selected },
       );
       onDone(selected);
     } catch (err) {
-      setNotice({ text: err instanceof Error ? err.message : String(err), error: true });
+      setNotice({
+        text: err instanceof Error ? err.message : String(err),
+        error: true,
+      });
     } finally {
       setBusy(false);
     }
@@ -626,7 +829,7 @@ function CatalogStep({
   return (
     <div className="settings-form">
       <h2>
-        {kind === "workers" ? <RobotIcon size={20} /> : <BooksIcon size={20} />}
+        {kind === "agents" ? <RobotIcon size={20} /> : <BooksIcon size={20} />}
         {tr(`setup.${kind}.title`)}
       </h2>
       <p className="muted">{tr(`setup.${kind}.body`)}</p>
@@ -640,7 +843,8 @@ function CatalogStep({
           {[...entries]
             .sort(
               (a, b) =>
-                Number(selected.includes(b.key)) - Number(selected.includes(a.key)) ||
+                Number(selected.includes(b.key)) -
+                  Number(selected.includes(a.key)) ||
                 a.key.localeCompare(b.key),
             )
             .map((entry) => {
@@ -668,10 +872,14 @@ function CatalogStep({
                   <small>{tr(entry.description)}</small>
                   <span className="setup-catalog-tags">
                     {recommended.includes(entry.key) && (
-                      <span className="model-usage">{tr("setup.recommended")}</span>
+                      <span className="model-usage">
+                        {tr("setup.recommended")}
+                      </span>
                     )}
                     {kind === "skills" && referencedSkills.has(entry.key) && (
-                      <span className="model-usage">{tr("setup.referenced")}</span>
+                      <span className="model-usage">
+                        {tr("setup.referenced")}
+                      </span>
                     )}
                   </span>
                 </button>
@@ -681,15 +889,27 @@ function CatalogStep({
       )}
       {notice && <div className="error-banner">{notice.text}</div>}
       <StepNav onSkip={onSkip} onBack={onBack}>
-        <Button type="button" disabled={busy || !catalog} onClick={() => void save()}>
-          {busy ? tr("common.saving") : tr(`setup.${kind}.import`, { v0: selected.length })}
+        <Button
+          type="button"
+          disabled={busy || !catalog}
+          onClick={() => void save()}
+        >
+          {busy
+            ? tr("common.saving")
+            : tr(`setup.${kind}.import`, { v0: selected.length })}
         </Button>
       </StepNav>
     </div>
   );
 }
 
-function DoneStep({ skipped, onEnter }: { skipped: string[]; onEnter: () => void }) {
+function DoneStep({
+  skipped,
+  onEnter,
+}: {
+  skipped: string[];
+  onEnter: () => void;
+}) {
   useLocale();
   const [busy, setBusy] = useState(false);
   const missingProvider = skipped.includes("provider");
@@ -705,7 +925,9 @@ function DoneStep({ skipped, onEnter }: { skipped: string[]; onEnter: () => void
       )}
       {skipped.length > 0 && !missingProvider && (
         <p className="muted">
-          {tr("setup.done.skippedList", { v0: skipped.map((s) => tr(`setup.step.${s}`)).join("、") })}
+          {tr("setup.done.skippedList", {
+            v0: skipped.map((s) => tr(`setup.step.${s}`)).join("、"),
+          })}
         </p>
       )}
       <StepNav>

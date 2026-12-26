@@ -19,7 +19,7 @@ it("uses the actual Pizza SDK with persistent run receipts and complete tool tel
   );
   try {
     const id = h.task();
-    await h.app.workerLoop.tick(id);
+    await h.app.agentLoop.tick(id);
     assert.equal(h.app.engineMode, "pizza");
     const prompt = h.app.events.list(id).find(event => event.kind === "prompt");
     assert.deepEqual((prompt?.payload as { resolvedModel?: unknown })?.resolvedModel, { provider: "probe", id: h.requests[0].model });
@@ -53,16 +53,16 @@ it("refreshes the model for the next Run on the same Pizza session after abort",
   const h = await pizzaHarness(() => ({ text: "Waiting for input" }));
   try {
     const id = h.task();
-    await h.app.workerLoop.tick(id);
+    await h.app.agentLoop.tick(id);
     await h.app.sessions.get(id)!.abort("steer");
     h.app.settings.saveRouting({
       router: { providerId: "probe", model: "router" },
-      worker: { providerId: "probe", model: "worker-b" },
+      agent: { providerId: "probe", model: "agent-b" },
       profiles: {},
     });
     h.app.submitConsole({ taskId: id, text: "Continue after steering" });
-    await h.app.workerLoop.tick(id);
-    assert.equal(h.requests.at(-1).model, "worker-b");
+    await h.app.agentLoop.tick(id);
+    assert.equal(h.requests.at(-1).model, "agent-b");
     assert.equal(h.app.store.runs.listIncomplete().length, 0);
   } finally {
     await h.close();
@@ -79,7 +79,7 @@ it("resubmits an unreceived Run with the same ID instead of wedging accepted inp
     )!;
     h.app.store.runs.transition(batch.run.id, "pending", "submitted");
     assert.equal(await h.app.sessions.recoverIncomplete(), 1);
-    await h.app.workerLoop.tick(id);
+    await h.app.agentLoop.tick(id);
     assert.equal(h.app.store.runs.get(batch.run.id)!.status, "completed");
     assert.equal(h.app.store.runs.listIncomplete().length, 0);
     assert.equal(h.requests.length, 1);
@@ -92,7 +92,7 @@ it("reconciles a completed Pizza receipt without replaying a model request", asy
   const h = await pizzaHarness(() => ({ text: "Finished" }));
   try {
     const id = h.task();
-    await h.app.workerLoop.tick(id);
+    await h.app.agentLoop.tick(id);
     const session = h.app.store.sessions.getByOwner(id)!;
     const run = h.app.store.db
       .prepare("SELECT id FROM runs WHERE session_id=?")
@@ -109,7 +109,7 @@ it("reconciles a completed Pizza receipt without replaying a model request", asy
     // The text-only turn queued a result follow-up, not a replay of its original input.
     const followups = h.app.store.inbox.listPending(id);
     assert.equal(followups.length, 1);
-    assert.equal(h.app.store.triggers.get(followups[0]!.triggerId)!.externalId, `worker-result:${String(run.id)}:1`);
+    assert.equal(h.app.store.triggers.get(followups[0]!.triggerId)!.externalId, `agent-result:${String(run.id)}:1`);
     assert.equal(h.app.store.inbox.listAccepted(String(run.id)).length, 0);
     assert.equal(h.requests.length, 1);
   } finally {
@@ -174,7 +174,7 @@ it("recovers an actual SIGKILL between a file side effect and Pizza's tool recei
     const oldRun = h.app.store.runs.listIncomplete()[0]!;
     assert.equal(oldRun.status, "submitted");
     await h.app.sessions.recoverIncomplete();
-    await h.app.workerLoop.tick(id);
+    await h.app.agentLoop.tick(id);
     assert.equal(h.app.store.tasks.get(id)!.status, "completed");
     assert.equal(h.app.store.runs.get(oldRun.id)!.status, "failed");
     assert.equal(count, 3);
@@ -233,7 +233,7 @@ it("keeps pre-existing server operations in scheduling rather than delegating th
       cwd: task.workspacePath,
       cmd: "sleep 30",
     }).id;
-    assert.equal(await h.app.workerLoop.tick(id), false);
+    assert.equal(await h.app.agentLoop.tick(id), false);
     assert.equal(h.requests.length, 0, "an existing server operation blocks scheduling before any model call");
     assert.ok(h.app.store.inbox.listPending(id).length);
     assert.equal(h.app.store.runs.listIncomplete().length, 0);
@@ -264,7 +264,7 @@ it("rejects invalid native CLI arguments before writes and only exposes native C
   );
   try {
     const id = h.task("docs");
-    await h.app.workerLoop.tick(id);
+    await h.app.agentLoop.tick(id);
     const names = h.requests[0].tools.map((t: any) => t.function.name);
     assert.deepEqual(names, ["cli"]);
     const { existsSync } = await import("node:fs");
@@ -289,12 +289,12 @@ it("aborts an in-flight SDK model request and accepts a later Run on that sessio
   });
   try {
     const id = h.task();
-    const first = h.app.workerLoop.tick(id);
+    const first = h.app.agentLoop.tick(id);
     await eventually(() => held);
     await h.app.sessions.get(id)!.abort("steer");
     await first;
     h.app.submitConsole({ taskId: id, text: "Follow-up after abort" });
-    await h.app.workerLoop.tick(id);
+    await h.app.agentLoop.tick(id);
     assert.equal(h.app.store.runs.listIncomplete().length, 0);
     assert.equal(h.requests.length, 2);
     const statuses = h.app.store.db
@@ -308,7 +308,7 @@ it("aborts an in-flight SDK model request and accepts a later Run on that sessio
   }
 });
 
-it("soft-lands an over-budget worker: steering warning, degraded tools, partial submission", async () => {
+it("soft-lands an over-budget agent: steering warning, degraded tools, partial submission", async () => {
   let round = 0;
   const h = await pizzaHarness((body) => {
     // A well-behaved model: once the budget steering warning arrives in the
@@ -331,10 +331,10 @@ it("soft-lands an over-budget worker: steering warning, degraded tools, partial 
       ],
     };
   });
-  h.config.worker.max_llm_calls = 12;
+  h.config.agent.max_llm_calls = 12;
   try {
     const id = h.task();
-    await h.app.workerLoop.tick(id);
+    await h.app.agentLoop.tick(id);
     // The Run completes through a real submission instead of failing.
     assert.equal(h.app.store.runs.listIncomplete().length, 0);
     const warning = h.app.events
@@ -370,10 +370,10 @@ it("truncates oversized tool results before they reach the model context", async
           ],
         },
   );
-  h.config.worker.tool_result_max_chars = 2000;
+  h.config.agent.tool_result_max_chars = 2000;
   try {
     const id = h.task();
-    await h.app.workerLoop.tick(id);
+    await h.app.agentLoop.tick(id);
     assert.equal(h.app.store.tasks.get(id)!.status, "completed");
     // The follow-up model request must carry the truncated variant.
     const followUp = h.requests.find((request) =>
@@ -391,9 +391,9 @@ it("restores Pizza conversation context from disk and keeps other Tasks isolated
   const h = await pizzaHarness(() => ({ text: "Context acknowledged" }));
   try {
     const a = h.task("coding", "TASK_A_PRIVATE_MARKER");
-    await h.app.workerLoop.tick(a);
+    await h.app.agentLoop.tick(a);
     const b = h.task("coding", "TASK_B_PRIVATE_MARKER");
-    await h.app.workerLoop.tick(b);
+    await h.app.agentLoop.tick(b);
     assert.ok(
       !JSON.stringify(h.requests.at(-1).messages).includes(
         "TASK_A_PRIVATE_MARKER",
@@ -404,7 +404,7 @@ it("restores Pizza conversation context from disk and keeps other Tasks isolated
       taskId: a,
       text: "Continue the earlier conversation",
     });
-    await h.app.workerLoop.tick(a);
+    await h.app.agentLoop.tick(a);
     const context = JSON.stringify(h.requests.at(-1).messages);
     assert.ok(
       context.includes("TASK_A_PRIVATE_MARKER") &&
@@ -468,7 +468,7 @@ it("serializes parallel tools within a Task while keeping every real command res
         output.push(payload.result.map((block: any) => block.text).join("\n"));
     });
     try {
-      await h.app.workerLoop.tick(id);
+      await h.app.agentLoop.tick(id);
     } finally {
       unsubscribe();
     }
@@ -486,7 +486,7 @@ it("releases Pizza's process listeners when short-lived sessions close", async (
   try {
     for (let i = 0; i < 3; i++) {
       const id = h.task();
-      await h.app.workerLoop.tick(id);
+      await h.app.agentLoop.tick(id);
       await h.app.sessions.closeAll();
     }
     assert.deepEqual(
@@ -503,6 +503,7 @@ it("uses Pizza's native Anthropic streaming protocol and application tools", asy
   const h = await pizzaHarness((body, res) => {
     requests++;
     assert.equal(body.model, "claude-fixture");
+    assert.equal(res.req.url?.split("?")[0], "/v1/messages");
     res.writeHead(200, { "Content-Type": "text/event-stream" });
     const send = (type: string, payload: unknown) =>
       res.write(
@@ -565,17 +566,17 @@ it("uses Pizza's native Anthropic streaming protocol and application tools", asy
       id: "anthropic",
       name: "Anthropic",
       protocol: "anthropic",
-      baseUrl: h.remote.url,
+      baseUrl: h.remote.url + "/v1",
       apiKey: "anthropic-fixture-key",
       models: ["claude-fixture"],
     });
     h.app.settings.saveRouting({
       router: { providerId: "probe", model: "router" },
-      worker: { providerId: "anthropic", model: "claude-fixture" },
+      agent: { providerId: "anthropic", model: "claude-fixture" },
       profiles: {},
     });
     const id = h.task();
-    await h.app.workerLoop.tick(id);
+    await h.app.agentLoop.tick(id);
     const { readFileSync } = await import("node:fs");
     assert.equal(
       readFileSync(h.app.paths.workspace(id) + "/anthropic.txt", "utf8"),
@@ -600,11 +601,11 @@ it("runs an OpenAI-compatible local provider without an API key", async () => {
     });
     h.app.settings.saveRouting({
       router: { providerId: "probe", model: "router" },
-      worker: { providerId: "local-noauth", model: "local-model" },
+      agent: { providerId: "local-noauth", model: "local-model" },
       profiles: {},
     });
     const id = h.task();
-    await h.app.workerLoop.tick(id);
+    await h.app.agentLoop.tick(id);
     assert.equal(h.requests.at(-1).model, "local-model");
     assert.equal(h.app.store.runs.listIncomplete().length, 0);
   } finally {
@@ -616,16 +617,16 @@ it("rotates credentials for the next Run without recreating the Pizza session", 
   const h = await pizzaHarness(() => ({ text: "Authorized" }));
   try {
     const id = h.task();
-    await h.app.workerLoop.tick(id);
+    await h.app.agentLoop.tick(id);
     h.app.settings.saveProvider({
       id: "probe",
       name: "Probe",
       baseUrl: h.remote.url,
       apiKey: "rotated-fixture-key",
-      models: ["router", "worker-a"],
+      models: ["router", "agent-a"],
     });
     h.app.submitConsole({ taskId: id, text: "Use rotated credentials" });
-    await h.app.workerLoop.tick(id);
+    await h.app.agentLoop.tick(id);
     assert.equal(h.headers[0]?.authorization, "Bearer probe-secret");
     assert.equal(h.headers.at(-1)?.authorization, "Bearer rotated-fixture-key");
   } finally {
@@ -640,7 +641,7 @@ it("keeps a truncated SDK turn failed when reconciling its durable completion", 
   }));
   try {
     const id = h.task();
-    await assert.rejects(h.app.workerLoop.tick(id), /Context window/);
+    await assert.rejects(h.app.agentLoop.tick(id), /Context window/);
     const session = h.app.store.sessions.getByOwner(id)!;
     const run = h.app.store.db
       .prepare("SELECT id FROM runs WHERE session_id=?")

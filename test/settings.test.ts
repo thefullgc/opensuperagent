@@ -125,9 +125,9 @@ describe("runtime model configuration", () => {
       assert.equal(h.app.settings.provider("local").apiKey, provider.apiKey);
       const routing = {
         router: { providerId: "local", model: "local-small" },
-        worker: { providerId: "local", model: "local-large" },
+        agent: { providerId: "local", model: "local-large" },
         profiles: {
-          "worker-fast": { providerId: "local", model: "local-small" },
+          "agent-fast": { providerId: "local", model: "local-small" },
         },
       };
       assert.equal(
@@ -146,11 +146,11 @@ describe("runtime model configuration", () => {
       );
       const reloaded = new SettingsStore(h.dir);
       assert.equal(
-        reloaded.resolve("worker", "worker-fast").workerModel,
+        reloaded.resolve("agent", "agent-fast").agentModel,
         "local-small",
       );
       assert.equal(
-        reloaded.resolve("worker", "unknown").workerModel,
+        reloaded.resolve("agent", "unknown").agentModel,
         "local-large",
       );
       const invalid = await request("/api/settings/providers", {
@@ -278,7 +278,7 @@ describe("runtime model configuration", () => {
           baseUrl: "https://api.deepseek.com",
           api_key: "legacy-secret-key",
           routerModel: "deepseek-chat",
-          workerModel: "deepseek-reasoner",
+          agentModel: "deepseek-reasoner",
           maxTokens: 4096,
         }),
       );
@@ -293,7 +293,7 @@ describe("runtime model configuration", () => {
         "deepseek-reasoner",
       ]);
       assert.equal(store.resolve("router").routerModel, "deepseek-chat");
-      assert.equal(store.resolve("worker").workerModel, "deepseek-reasoner");
+      assert.equal(store.resolve("agent").agentModel, "deepseek-reasoner");
       assert.equal(statSync(store.file).mode & 0o777, 0o600);
       assert.equal(statSync(join(dir, "secrets")).mode & 0o777, 0o700);
       assert.equal(
@@ -307,7 +307,7 @@ describe("runtime model configuration", () => {
           baseUrl: "https://api.deepseek.com",
           apiKey: "rotated-secret-key",
           routerModel: "other-model",
-          workerModel: "other-worker",
+          agentModel: "other-agent",
         }),
       );
       const again = new SettingsStore(dir, loadLlmConfig(dir, dir));
@@ -359,16 +359,16 @@ describe("runtime model configuration", () => {
       ]);
       store.saveRouting({
         router: { providerId: "alpha", model: "alpha-small" },
-        worker: { providerId: "beta", model: "beta-large" },
+        agent: { providerId: "beta", model: "beta-large" },
         profiles: {
-          "worker-strong": { providerId: "alpha", model: "alpha-large" },
+          "agent-strong": { providerId: "alpha", model: "alpha-large" },
         },
       });
       assert.equal(
-        store.resolve("worker", "worker-strong").apiKey,
+        store.resolve("agent", "agent-strong").apiKey,
         "alpha-secret-key",
       );
-      assert.equal(store.resolve("worker").provider, "beta");
+      assert.equal(store.resolve("agent").provider, "beta");
       assert.throws(() => store.removeProvider("beta"), /in use/);
       const parsed = store.snapshot();
       assert.equal(parsed.providers.length, 2);

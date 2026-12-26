@@ -179,7 +179,7 @@ try {
   });
   app.settings.saveRouting({
     router: { providerId: "local", model: "smoke" },
-    worker: { providerId: "local", model: "smoke" },
+    agent: { providerId: "local", model: "smoke" },
     profiles: {},
   });
   const trigger = app.submitConsole({
@@ -193,7 +193,7 @@ try {
     definition: "coding",
     objective: "Verify npm SDK execution",
   });
-  await app.workerLoop.tick(taskId);
+  await app.agentLoop.tick(taskId);
   assert.equal(app.store.tasks.get(taskId)?.status, "completed");
   assert.equal(
     readFileSync(join(app.paths.workspace(taskId), "npm-smoke.txt"), "utf8"),

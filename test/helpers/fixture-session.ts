@@ -5,7 +5,7 @@ import { promisify } from "node:util";
 import type { Store } from "../../src/storage/index.js";
 import { rows, row } from "../../src/storage/db.js";
 import type { RouterTools } from "../../src/router/tools.js";
-import type { WorkerControls } from "../../src/worker/controls.js";
+import type { AgentControls } from "../../src/agent/controls.js";
 import type { EventBus } from "../../src/events/bus.js";
 import type {
   FacadeFactory,
@@ -18,13 +18,13 @@ const runFile = promisify(execFile);
 
 /**
  * fixture agent runtime without Pizza LLM.
- * Router auto-dispatches to `coding`; Worker writes artifacts, runs a probe
+ * Router auto-dispatches to `coding`; Agent writes artifacts, runs a probe
  * command, and submits a completed result — enough to exercise the full pipeline.
  */
 export function createFixtureFacadeFactory(deps: {
   store: Store;
   routerTools: RouterTools;
-  workerControls: WorkerControls;
+  agentControls: AgentControls;
   events: EventBus;
 }): FacadeFactory {
   return async ({ session, cwd }) => {
@@ -56,7 +56,7 @@ export function createFixtureFacadeFactory(deps: {
             summary: "Watchdog diagnosis: read-only inspection complete",
           });
         } else {
-          await runWorkerTurn(deps, session.owner, session.id, active.id, cwd);
+          await runAgentTurn(deps, session.owner, session.id, active.id, cwd);
         }
 
         const run = deps.store.runs.get(active.id);
@@ -108,7 +108,7 @@ async function runRouterTurn(
     deps.events.emit({
       scope: "router",
       kind: "error",
-      summary: "No coding worker definition",
+      summary: "No coding agent definition",
     });
     return;
   }
@@ -153,10 +153,10 @@ async function runRouterTurn(
   }
 }
 
-async function runWorkerTurn(
+async function runAgentTurn(
   deps: {
     store: Store;
-    workerControls: WorkerControls;
+    agentControls: AgentControls;
     events: EventBus;
   },
   taskId: string,
@@ -243,14 +243,14 @@ async function runWorkerTurn(
     payload: { tool: "skill", skills },
   });
 
-  const submit = deps.workerControls.submitResult({
+  const submit = deps.agentControls.submitResult({
     sessionId,
     toolCallId: `fixture:${newId("tc")}`,
     runId,
     taskId,
     outcome: "completed",
     notice: `已完成：${task.objective}`,
-    summary: `fixture worker wrote OBJECTIVE.md / NOTES.md and ran a workspace probe.`,
+    summary: `fixture agent wrote OBJECTIVE.md / NOTES.md and ran a workspace probe.`,
     artifacts: [`${workspace}/OBJECTIVE.md`, `${workspace}/NOTES.md`],
   });
 

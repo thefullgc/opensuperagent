@@ -1,3 +1,5 @@
+import { z } from "zod";
+import { mcpCommand } from "../../../agent/mcp-command.js";
 import { type ChildProcess } from "node:child_process";
 import {
   chmodSync,
@@ -11,7 +13,7 @@ import { connect, createServer, type Server, type Socket } from "node:net";
 import { dirname, join, sep } from "node:path";
 import type { SessionRow } from "../../../types.js";
 import type { SessionFacadeHandle } from "../../../session/manager.js";
-import { validateWorkerTools } from "../../../worker/definition.js";
+import { validateAgentTools } from "../../../agent/definition.js";
 import type { InProcessFacadeDeps } from "../inprocess.js";
 import { ModelProxy } from "../egress.js";
 import {
@@ -47,7 +49,17 @@ import {
 } from "./cgroup.js";
 import { MOVE_AND_EXEC, OUTPUT_FORWARD_LIMIT } from "./spawn.js";
 
+const appRequest = z.object({
+  runId: z.string().min(1),
+  toolCallId: z.string().min(1),
+  params: z.discriminatedUnion("action", [
+    z.object({action:z.literal("list"),server:z.string().optional()}),
+    z.object({action:z.literal("call"),server:z.string().min(1),tool:z.string().min(1),args:z.record(z.string(),z.unknown())}),
+  ]),
+});
+
 export interface SessionHostHooks {
+  appTool?(request: z.infer<typeof appRequest>, signal: AbortSignal): Promise<unknown>;
   submitResult(params: SubmitResultParams): Promise<unknown> | unknown;
   emitJournal(params: JournalParams): void;
   onFatal(reason: string): void;
@@ -61,7 +73,7 @@ interface FinishWaiter {
 }
 
 /**
- * Host end of one Worker socket. The child speaks first with `hello`.
+ * Host end of one Agent socket. The child speaks first with `hello`.
  * After `session.abort`, task-state methods for that runId are rejected.
  */
 export class SessionServer {
@@ -123,6 +135,8 @@ export class SessionServer {
     });
   }
 
+  private readonly appCalls = new Map<string, AbortController>();
+
   expectFinish(runId: string): Promise<FinishedParams> {
     return new Promise((resolve, reject) => {
       this.finished.set(runId, { resolve, reject, settled: false });
@@ -146,6 +160,7 @@ export class SessionServer {
 
   markAborted(runId: string): void {
     if (runId) this.abortedRuns.add(runId);
+    this.appCalls.get(runId)?.abort();
   }
 
   wasAborted(runId: string): boolean {
@@ -164,6 +179,7 @@ export class SessionServer {
   }
 
   close(): void {
+    for (const call of this.appCalls.values()) call.abort();
     this.link?.close();
     this.link = undefined;
     this.server?.close();
@@ -221,7 +237,21 @@ export class SessionServer {
     }
     switch (method) {
       case "router.tool":
-        throw new ProtocolError(RpcCode.invalidRequest, "worker must not call router.tool");
+        throw new ProtocolError(RpcCode.invalidRequest, "agent must not call router.tool");
+      case "task.app": {
+        const parsed = appRequest.safeParse(params);
+        if (!parsed.success || !this.hooks.appTool)
+          throw new ProtocolError(RpcCode.invalidParams, "invalid app request");
+        const {runId} = parsed.data;
+        if (this.abortedRuns.has(runId) || !this.finished.has(runId))
+          throw new ProtocolError(RpcCode.cancelled, "run is not active");
+        if (this.appCalls.has(runId))
+          throw new ProtocolError(RpcCode.invalidRequest, "app request already running");
+        const controller = new AbortController();
+        this.appCalls.set(runId,controller);
+        try { return await this.hooks.appTool(parsed.data,controller.signal); }
+        finally { this.appCalls.delete(runId); }
+      }
       case "task.submit_result": {
         const submit = parseSubmitResult(params);
         if (this.abortedRuns.has(submit.runId)) {
@@ -275,7 +305,7 @@ export class SessionServer {
   }
 }
 
-export interface WorkerSessionOptions {
+export interface AgentSessionOptions {
   session: SessionRow;
   cwd?: string;
   systemPrompt?: string;
@@ -293,10 +323,10 @@ export interface WorkerSessionOptions {
 }
 
 /**
- * One long-lived bwrap child for a Worker. Router and Watchdog never construct
+ * One long-lived bwrap child for an Agent. Router and Watchdog never construct
  * this. A failed hello throws SandboxStartError and does not open an in-process facade.
  */
-export class WorkerSession {
+export class AgentSession {
   readonly handle: SessionFacadeHandle;
   private server?: SessionServer;
   private modelServer?: Server;
@@ -313,7 +343,7 @@ export class WorkerSession {
   private shellOverflow = false;
   private killedByHost = false;
 
-  constructor(private readonly options: WorkerSessionOptions) {
+  constructor(private readonly options: AgentSessionOptions) {
     this.handle = {
       session: options.session,
       tagging: null,
@@ -348,7 +378,19 @@ export class WorkerSession {
     const modelSock = join(this.sockDir, "model.sock");
     this.shellOverflow = false;
     this.server = new SessionServer(this.taskId, {
-      submitResult: (params) => this.options.deps.workerControls.submitResult(params),
+      // Identity, grants and credentials stay on the host. The guest supplies only the action.
+      appTool: async ({runId,toolCallId,params},signal) => {
+        const {deps,session}=this.options;
+        const task=deps.store.tasks.get(this.taskId);
+        const run=deps.store.runs.findActive(session.id);
+        if (!deps.mcp || !task || deps.store.tasks.isTerminal(task.status) ||
+            run?.id !== runId || run.status !== "submitted")
+          throw new Error("App request outside an active task");
+        return mcpCommand({mcp:deps.mcp,store:deps.store,taskId:task.id,actorId:task.ownerId,
+          sessionId:session.id,runId:()=>runId,allowedServerIds:task.definition.mcpServers??[]})
+          .execute(toolCallId,params,signal);
+      },
+      submitResult: (params) => this.options.deps.agentControls.submitResult(params),
       emitJournal: (params) => this.emitJournal(params),
       onFatal: (reason) => {
         console.error(`[backend] task=${this.taskId} reason=${reason}`);
@@ -407,7 +449,7 @@ export class WorkerSession {
     const redact = (message: string) => deps.redact?.(message) ?? message;
     try {
       if (!this.started || !this.alive()) await this.start();
-      const cfg = deps.resolveModel("worker", this.options.modelName);
+      const cfg = deps.resolveModel("agent", this.options.modelName);
       this.options.proxy.register({
         id: cfg.provider,
         protocol: cfg.protocol ?? "openai-compatible",
@@ -418,7 +460,7 @@ export class WorkerSession {
         provider: cfg.provider,
         protocol: cfg.protocol,
         baseUrl: this.options.proxy.guestBaseUrl(cfg.provider),
-        model: cfg.workerModel,
+        model: cfg.agentModel,
         maxTokens: cfg.maxTokens,
         apiKey: cfg.apiKey,
       });
@@ -433,7 +475,7 @@ export class WorkerSession {
         payload: {
           runId: active.id,
           model: this.options.modelName,
-          resolvedModel: { provider: cfg.provider, id: cfg.workerModel },
+          resolvedModel: { provider: cfg.provider, id: cfg.agentModel },
         },
       });
       const finished = this.server!.expectFinish(active.id);
@@ -538,8 +580,8 @@ export class WorkerSession {
   private writeSpec(): string {
     const { deps, session } = this.options;
     const task = deps.store.tasks.get(session.owner);
-    if (!task) throw new Error(`Worker session ${session.owner} has no task`);
-    validateWorkerTools(task.definition);
+    if (!task) throw new Error(`Agent session ${session.owner} has no task`);
+    validateAgentTools(task.definition);
     const workspaceHost = this.options.cwd ?? task.workspacePath;
     let workspace: string;
     try {
@@ -557,6 +599,7 @@ export class WorkerSession {
       sessionId: session.id,
       systemPrompt: this.options.systemPrompt ?? task.definition.systemPrompt,
       tools: task.definition.tools,
+      mcpServers: task.definition.mcpServers,
       allowShell: task.definition.cli?.allowShell ?? false,
       skillsDir: "/skills",
       workspace: "/work",

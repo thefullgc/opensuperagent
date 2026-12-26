@@ -158,10 +158,10 @@ it("fails Router inputs visibly once instead of retrying forever when the sessio
   }
 });
 
-it("fails a Task visibly when the Worker session cannot open", async () => {
+it("fails a Task visibly when the Agent session cannot open", async () => {
   const h = temporaryApp((factory) => async (opts) => {
     if (opts.session.owner !== "router" && opts.session.owner !== "watchdog")
-      throw new Error("worker provider broken");
+      throw new Error("agent provider broken");
     return factory(opts);
   });
   try {
@@ -172,7 +172,7 @@ it("fails a Task visibly when the Worker session cannot open", async () => {
     const tasks = h.app.store.tasks.list();
     assert.equal(tasks.length, 1);
     assert.equal(tasks[0]!.status, "failed");
-    assert.match(tasks[0]!.result?.notice ?? "", /配置错误|worker provider broken/);
+    assert.match(tasks[0]!.result?.notice ?? "", /配置错误|agent provider broken/);
 
     // Once the task is terminal, further pumps must not add new error events.
     const errorsBefore = h.app.events
@@ -202,14 +202,14 @@ it("exposes operational health through /api/system", async () => {
           status: string;
           queues: {
             router: { pending: number; oldestSeconds: number };
-            workers: { pending: number };
+            agents: { pending: number };
             deliveries: { pending: number };
           };
           errors: {
             lastHour: number;
             recent: { scope: string; summary: string; createdAt: string }[];
           };
-          routing: { router: string | null; worker: string | null };
+          routing: { router: string | null; agent: string | null };
         };
       };
 

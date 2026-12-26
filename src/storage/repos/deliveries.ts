@@ -128,6 +128,17 @@ export class DeliveryRepo {
     return Number(result.changes) > 0;
   }
 
+  requeueFailed(id: string, updatedAt: string): boolean {
+    // Require the specific failure the operator inspected. A later failure
+    // must not be retried by a stale confirmation or a duplicate click.
+    const result = this.db.prepare(
+      `UPDATE deliveries SET status = 'pending', attempts = 0,
+       last_error = NULL, next_retry_at = NULL, updated_at = ?
+       WHERE id = ? AND status = 'failed' AND updated_at = ?`,
+    ).run(nowIso(), id, updatedAt);
+    return Number(result.changes) === 1;
+  }
+
   scheduleRetry(
     id: string,
     attempts: number,
@@ -148,7 +159,7 @@ export class DeliveryRepo {
     return rows<DeliveryRow>(
       this.db
         .prepare(
-          "SELECT * FROM deliveries WHERE status = 'pending' ORDER BY created_at",
+          "SELECT * FROM deliveries WHERE status = 'pending' ORDER BY created_at, rowid",
         )
         .all(),
     ).map(mapDelivery);
@@ -161,7 +172,7 @@ export class DeliveryRepo {
           `SELECT * FROM deliveries
            WHERE status = 'pending'
              AND (next_retry_at IS NULL OR next_retry_at <= ?)
-           ORDER BY created_at`,
+           ORDER BY created_at, rowid`,
         )
         .all(now),
     ).map(mapDelivery);
@@ -173,7 +184,7 @@ export class DeliveryRepo {
         .prepare(
           `SELECT * FROM deliveries
            WHERE channel = ? AND target = ?
-           ORDER BY created_at DESC LIMIT ?`,
+           ORDER BY created_at DESC, rowid DESC LIMIT ?`,
         )
         .all(channel, target, limit),
     ).map(mapDelivery);

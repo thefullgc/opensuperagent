@@ -118,11 +118,11 @@ it("serves an authenticated Router trace with the correct per-run arguments and 
     const route = recordedRoutes(trace, trace, [task]);
     assert.equal(route.outcome, "mixed");
     assert.deepEqual(route.targets[0]!.taskIds, [taskId]);
-    const workerRun = h.app.store.runs.create(
+    const agentRun = h.app.store.runs.create(
       h.app.sessions.ensureSession(taskId).id,
     );
     assert.equal(
-      (await fetch(`${h.api.url}/api/router/runs/${workerRun.id}`, { headers }))
+      (await fetch(`${h.api.url}/api/router/runs/${agentRun.id}`, { headers }))
         .status,
       404,
     );
@@ -218,7 +218,7 @@ it("shows recorded targets while exposing missing historical task references", (
   const route = recordedRoutes(record, null, [task]);
   assert.equal(route.outcome, "dispatched");
   assert.equal(route.missingTarget, true);
-  assert.equal(route.targets[0]!.workerId, "research");
+  assert.equal(route.targets[0]!.agentId, "research");
   const reply = {
     ...run,
     actions: [action("reply", { deliveryId: "delivery" })],

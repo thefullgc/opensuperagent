@@ -6,7 +6,7 @@ import type { EventBus } from "../events/bus.js";
  * Today the default gate allows all authorized calls and writes structured
  * audit records to the durable journal. Later phases (Human-in-the-Loop
  * approval flows, RBAC, per-member quotas) plug in here without modifying
- * Worker, MCP, DAG, or Git callers.
+ * Agent, MCP, subtask, or Git callers.
  */
 export type PolicyActionKind = "mcp" | "subtask" | "shell" | "git" | "delivery";
 
