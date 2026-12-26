@@ -22,13 +22,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-latest
+        # Run macOS on PRs and main. Avoid queuing a duplicate Mac for release tags.
+        os: ${{ fromJSON(github.ref_type == 'tag' && '["ubuntu-latest"]' || '["ubuntu-latest","macos-latest"]') }}
+        node: ["22.19.0", "24"]
+        exclude:
+          - os: macos-latest
             node: "22.19.0"
-          - os: ubuntu-latest
-            node: "24"
-          - os: macos-15-intel
-            node: "24"
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -116,7 +115,6 @@ jobs:
 
   docker:
     name: Docker / ${{ matrix.arch }}
-    needs: [verify, bwrap]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 25
     permissions:
@@ -156,7 +154,7 @@ jobs:
 
   publish:
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: docker
+    needs: [verify, bwrap, docker]
     runs-on: ubuntu-latest
     permissions:
       contents: write
