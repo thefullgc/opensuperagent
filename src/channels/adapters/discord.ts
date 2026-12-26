@@ -1,4 +1,5 @@
 import type { SettingsStore } from "../../settings/store.js";
+import type { Store } from "../../storage/index.js";
 import type { Delivery } from "../../types.js";
 import { fetchJson, HttpError } from "../http.js";
 import type { DeliveryChannel } from "../../delivery/index.js";
@@ -11,17 +12,40 @@ import type { DeliveryChannel } from "../../delivery/index.js";
 export class DiscordAdapter implements DeliveryChannel {
   readonly name = "discord";
 
-  constructor(private readonly settings: SettingsStore) {}
+  constructor(
+    private readonly settings: SettingsStore,
+    private readonly store?: Store,
+  ) {}
 
   isEnabled() {
     return this.settings.channels.some((c) => c.type === "discord" && c.enabled);
   }
 
-  private instanceFor(channelId: string) {
+  private instanceFor(channelId: string, threadId: string) {
     const enabled = this.settings.channels.filter(
       (c) => c.type === "discord" && c.enabled,
     );
     if (!enabled.length) return null;
+    if (this.store) {
+      const route = this.store.db
+        .prepare(
+          "SELECT target FROM channel_routes WHERE channel = 'discord' AND thread_id = ?",
+        )
+        .get(threadId) as { target?: string } | undefined;
+      if (route?.target) {
+        try {
+          const { instanceId } = JSON.parse(route.target) as {
+            instanceId?: string;
+          };
+          const pinned = instanceId
+            ? enabled.find((c) => c.id === instanceId)
+            : undefined;
+          if (pinned) return pinned;
+        } catch {
+          /* fall back to allowlist matching */
+        }
+      }
+    }
     const byAllowlist = enabled.find((c) => {
       const channels = ((c.config as { channels?: string[] }).channels ?? []) as string[];
       return channels.length > 0 && channels.includes(channelId);
@@ -32,7 +56,7 @@ export class DiscordAdapter implements DeliveryChannel {
   async send(delivery: Delivery): Promise<{ externalMessageId: string }> {
     const match = /^discord:(\d+)$/.exec(delivery.target);
     if (!match) throw new HttpError(400, `Invalid discord target: ${delivery.target}`);
-    const instance = this.instanceFor(match[1]!);
+    const instance = this.instanceFor(match[1]!, delivery.target);
     if (!instance) throw new HttpError(503, "No enabled discord channel");
     const config = instance.config as { token: string; channels?: string[] };
     if ((config.channels?.length ?? 0) > 0 && !config.channels!.includes(match[1]!))

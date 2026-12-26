@@ -4,6 +4,7 @@ export class HttpError extends Error {
   constructor(
     readonly status: number,
     message: string,
+    readonly retryAfterMs?: number,
   ) {
     super(message);
   }
@@ -63,10 +64,31 @@ export async function fetchJson(
     redirect: "error",
     signal: init.signal ?? AbortSignal.timeout(15000),
   });
-  if (!response.ok)
+  if (!response.ok) {
+    const retryHeader = response.headers.get("retry-after");
+    let retryAfterMs: number | undefined;
+    if (retryHeader) {
+      const secs = Number(retryHeader);
+      if (Number.isFinite(secs) && secs > 0) {
+        retryAfterMs = Math.min(secs * 1000, 60_000);
+      } else {
+        const at = Date.parse(retryHeader);
+        if (Number.isFinite(at) && at > Date.now()) {
+          retryAfterMs = Math.min(at - Date.now(), 60_000);
+        }
+      }
+    }
+    const status =
+      response.status === 429 || response.status === 503
+        ? response.status
+        : response.status >= 500
+          ? 502
+          : 400;
     throw new HttpError(
-      response.status >= 500 ? 502 : 400,
+      status,
       `Remote API returned HTTP ${response.status}`,
+      retryAfterMs,
     );
+  }
   return response.json();
 }

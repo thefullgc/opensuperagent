@@ -124,6 +124,21 @@ export class RunRepo {
     return Number(result.changes) > 0;
   }
 
+  addUsage(id: string, inputTokens: number, outputTokens: number): void {
+    const inp = Number.isFinite(inputTokens) ? Math.max(0, Math.trunc(inputTokens)) : 0;
+    const out = Number.isFinite(outputTokens) ? Math.max(0, Math.trunc(outputTokens)) : 0;
+    if (inp === 0 && out === 0) return;
+    this.db
+      .prepare(
+        `UPDATE runs
+         SET input_tokens = COALESCE(input_tokens, 0) + ?,
+             output_tokens = COALESCE(output_tokens, 0) + ?,
+             updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(inp, out, nowIso(), id);
+  }
+
   findActive(sessionId: string): Run | null {
     const r = row<RunDbRow>(
       this.db

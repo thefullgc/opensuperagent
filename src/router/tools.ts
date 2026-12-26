@@ -6,7 +6,11 @@ import type { DataPaths } from "../paths.js";
 import type { DeliveryService } from "../delivery/index.js";
 import type { WorkspaceManager } from "../execution/workspace.js";
 import { snapshotSkillsForTask } from "../catalog/index.js";
-import type { Task, WorkerDefinitionSpec } from "../types.js";
+import type {
+  DependencyCondition,
+  Task,
+  WorkerDefinitionSpec,
+} from "../types.js";
 import { nowIso } from "../ids.js";
 
 /**
@@ -26,6 +30,10 @@ export class RouterTools {
     private readonly definitions?: {
       get(id: string): WorkerDefinitionSpec | null;
       list(): WorkerDefinitionSpec[];
+    },
+    private readonly opts?: {
+      getRepoAuth?: (repoId: string) => { token?: string; sshKey?: string } | undefined;
+      onTaskSettled?: (taskId: string) => void;
     },
   ) {}
 
@@ -49,6 +57,11 @@ export class RouterTools {
     definition: string;
     objective: string;
     ownerId?: string;
+    parentTaskId?: string | null;
+    repoId?: string | null;
+    branch?: string | null;
+    dependsOn?: (string | { taskId: string; condition?: DependencyCondition })[];
+    inheritObserverThreadsFromTaskId?: string | null;
   }): { taskId: string; created: boolean } {
     const existing = this.store.toolActions.get(
       input.sessionId,
@@ -58,19 +71,25 @@ export class RouterTools {
       return existing.result as { taskId: string; created: boolean };
     }
 
-    // Same trigger can only be assigned once.
-    for (const tid of input.triggerIds) {
-      const prior = this.findTaskForTrigger(tid);
-      if (prior) {
-        const result = { taskId: prior.id, created: false };
-        this.store.toolActions.recordOrGet({
-          sessionId: input.sessionId,
-          toolCallId: input.toolCallId,
-          runId: input.runId,
-          tool: "start_task",
-          result,
-        });
-        return result;
+    // Same trigger can only be assigned once unless explicitly spawning a
+    // distinct DAG node (e.g., Router creating a multi-step DAG from one trigger).
+    const isDagNode = Boolean(
+      input.parentTaskId || (input.dependsOn && input.dependsOn.length > 0),
+    );
+    if (!isDagNode) {
+      for (const tid of input.triggerIds) {
+        const prior = this.findTaskForTrigger(tid);
+        if (prior) {
+          const result = { taskId: prior.id, created: false };
+          this.store.toolActions.recordOrGet({
+            sessionId: input.sessionId,
+            toolCallId: input.toolCallId,
+            runId: input.runId,
+            tool: "start_task",
+            result,
+          });
+          return result;
+        }
       }
     }
 
@@ -86,6 +105,13 @@ export class RouterTools {
 
     validateWorkerTools(def);
 
+    if (input.parentTaskId && !this.store.tasks.get(input.parentTaskId)) {
+      throw new Error(`Parent task not found: ${input.parentTaskId}`);
+    }
+    if (input.repoId && !this.store.repositories.get(input.repoId)) {
+      throw new Error(`Unknown repository: ${input.repoId}`);
+    }
+
     const primaryTriggerId = input.triggerIds[0];
     if (!primaryTriggerId) {
       throw new Error("start_task requires at least one triggerId");
@@ -95,9 +121,10 @@ export class RouterTools {
 
     // Messages that arrived in one new conversation before its first Task was
     // created must not fork into duplicate Workers just because Router batched them.
-    const conversation = primary.threadId
-      ? this.store.tasks.findOpenByThread(primary.threadId)
-      : [];
+    const conversation =
+      !isDagNode && primary.threadId
+        ? this.store.tasks.findOpenByThread(primary.threadId)
+        : [];
     const previous = conversation.length === 1 ? conversation[0] : undefined;
     if (previous && primary.createdAt <= previous.createdAt) {
       this.store.transaction(() => {
@@ -114,15 +141,37 @@ export class RouterTools {
       return { taskId: previous.id, created: false };
     }
 
+    const deps = (input.dependsOn ?? []).map((entry) =>
+      typeof entry === "string"
+        ? { taskId: entry, condition: "completed" as DependencyCondition }
+        : {
+            taskId: entry.taskId,
+            condition: (entry.condition ?? "completed") as DependencyCondition,
+          },
+    );
+
     const result = this.store.transaction(() => {
       const task = this.createTaskRecord({
         ownerId: input.ownerId ?? primary.actorId ?? "owner",
         objective: input.objective,
         definition: def,
         originTriggerId: primaryTriggerId,
+        parentTaskId: input.parentTaskId ?? null,
+        repoId: input.repoId ?? null,
+        branch: input.branch ?? null,
       });
 
-      if (primary.threadId) {
+      for (const dep of deps) {
+        this.store.tasks.addDependency(task.id, dep.taskId, dep.condition);
+      }
+
+      if (input.inheritObserverThreadsFromTaskId) {
+        for (const threadId of this.store.tasks.listThreadIds(
+          input.inheritObserverThreadsFromTaskId,
+        )) {
+          this.store.tasks.addSubscription(task.id, threadId, "observer");
+        }
+      } else if (!input.parentTaskId && primary.threadId) {
         this.store.tasks.addSubscription(task.id, primary.threadId, "executor");
       }
 
@@ -207,21 +256,36 @@ export class RouterTools {
     if (existing) return existing.result as { ok: boolean };
 
     const task = this.store.tasks.get(input.taskId);
+    const stopped: { taskId: string; operationId: string | null }[] = [];
     if (task && !this.store.tasks.isTerminal(task.status)) {
-      const activeOp = this.store.operations.findActiveForTask(task.id);
+      const toCancel = [
+        task.id,
+        ...this.store.tasks.listDescendantIds(task.id),
+      ];
       this.store.transaction(() => {
-        this.store.tasks.transition(task.id, task.status, "cancelled");
-        this.store.inbox.cancelPending(task.id);
-        if (activeOp) {
-          this.store.operations.finish(
-            activeOp.id,
-            ["pending", "running"],
-            "cancelled",
-            null,
-          );
+        for (const id of toCancel) {
+          const target = this.store.tasks.get(id);
+          if (!target || this.store.tasks.isTerminal(target.status)) continue;
+          const activeOp = this.store.operations.findActiveForTask(id);
+          this.store.tasks.transition(id, target.status, "cancelled");
+          this.store.inbox.cancelPending(id);
+          if (activeOp) {
+            this.store.operations.finish(
+              activeOp.id,
+              ["pending", "running"],
+              "cancelled",
+              null,
+            );
+          }
+          stopped.push({ taskId: id, operationId: activeOp?.id ?? null });
         }
       });
-      this.onStop?.(task.id, activeOp?.id ?? null);
+      for (const item of stopped) {
+        this.onStop?.(item.taskId, item.operationId);
+      }
+      for (const item of stopped) {
+        this.opts?.onTaskSettled?.(item.taskId);
+      }
     }
 
     const result = { ok: true };
@@ -274,6 +338,9 @@ export class RouterTools {
     objective: string;
     definition: WorkerDefinitionSpec;
     originTriggerId: string;
+    parentTaskId?: string | null;
+    repoId?: string | null;
+    branch?: string | null;
   }): Task {
     // Pre-allocate workspace path using a temporary id pattern — TaskRepo generates id.
     const task = this.store.tasks.insert({
@@ -282,10 +349,33 @@ export class RouterTools {
       definition: input.definition,
       originTriggerId: input.originTriggerId,
       workspacePath: "pending",
+      branch: input.branch ?? null,
       status: "pending",
+      parentTaskId: input.parentTaskId ?? null,
+      repoId: input.repoId ?? null,
     });
 
-    const workspacePath = this.workspaces.ensureTaskWorkspace(task.id);
+    let workspacePath: string;
+    let branch: string | null = input.branch ?? null;
+    if (input.repoId) {
+      const repo = this.store.repositories.get(input.repoId);
+      if (!repo) throw new Error(`Unknown repository: ${input.repoId}`);
+      const cachePath = this.workspaces.syncRepoCache(
+        repo,
+        this.opts?.getRepoAuth?.(repo.id),
+      );
+      const wt = this.workspaces.createWorktree({
+        taskId: task.id,
+        repoCachePath: cachePath,
+        branch: branch ?? `osa/${task.id}`,
+        baseRef: repo.defaultBranch,
+      });
+      workspacePath = wt.workspacePath;
+      branch = wt.branch;
+    } else {
+      workspacePath = this.workspaces.ensureTaskWorkspace(task.id);
+    }
+
     mkdirSync(this.paths.taskSkills(task.id), { recursive: true });
     snapshotSkillsForTask(
       this.store,
@@ -295,9 +385,9 @@ export class RouterTools {
 
     this.store.db
       .prepare(
-        "UPDATE tasks SET workspace_path = ?, updated_at = ? WHERE id = ?",
+        "UPDATE tasks SET workspace_path = ?, branch = ?, updated_at = ? WHERE id = ?",
       )
-      .run(workspacePath, nowIso(), task.id);
+      .run(workspacePath, branch, nowIso(), task.id);
 
     // Ensure Pizza session row for the task
     const eventsPath = this.paths.sessionEvents(task.id, "main");

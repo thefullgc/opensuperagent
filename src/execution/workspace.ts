@@ -1,8 +1,19 @@
-import { mkdirSync, existsSync } from "node:fs";
+import { mkdirSync, existsSync, rmSync, writeFileSync, chmodSync } from "node:fs";
 import { execFileSync } from "node:child_process";
+import { join } from "node:path";
 import type { DataPaths } from "../paths.js";
+import type { RepositoryRecord } from "../types.js";
+
+export interface GitAuthOptions {
+  /** PAT / token for HTTPS auth (passed transiently via http.extraHeader, never persisted in .git/config). */
+  token?: string;
+  /** Path or raw PEM key for SSH auth. */
+  sshKey?: string;
+}
 
 export class WorkspaceManager {
+  private readonly repoLocks = new Map<string, Promise<void>>();
+
   constructor(private readonly paths: DataPaths) {}
 
   ensureTaskWorkspace(taskId: string): string {
@@ -11,9 +22,64 @@ export class WorkspaceManager {
     return dir;
   }
 
+  /** Serialize git operations touching the same repo cache directory. */
+  async withRepoLock<T>(repoKey: string, fn: () => T | Promise<T>): Promise<T> {
+    const prev = this.repoLocks.get(repoKey) ?? Promise.resolve();
+    let release!: () => void;
+    const next = new Promise<void>((r) => {
+      release = r;
+    });
+    const tail = prev.then(() => next);
+    this.repoLocks.set(repoKey, tail);
+    await prev;
+    try {
+      return await fn();
+    } finally {
+      release();
+      if (this.repoLocks.get(repoKey) === tail) {
+        this.repoLocks.delete(repoKey);
+      }
+    }
+  }
+
+  /**
+   * Ensure a local bare mirror cache exists for `repo` and fetch latest refs.
+   * Local filesystem paths and file:// URLs work out of the box without network.
+   */
+  syncRepoCache(repo: RepositoryRecord, auth?: GitAuthOptions): string {
+    mkdirSync(this.paths.repos, { recursive: true });
+    const cachePath = repo.cachePath || this.paths.repoCache(repo.id);
+    const { gitArgs, env, cleanup } = buildGitAuth(repo, auth, this.paths.root);
+    try {
+      if (!existsSync(cachePath)) {
+        execFileSync(
+          "git",
+          [...gitArgs, "clone", "--bare", repo.url, cachePath],
+          { stdio: "pipe", env },
+        );
+      } else {
+        execFileSync(
+          "git",
+          [
+            ...gitArgs,
+            "fetch",
+            "--prune",
+            "origin",
+            "+refs/heads/*:refs/heads/*",
+          ],
+          { cwd: cachePath, stdio: "pipe", env },
+        );
+      }
+      return cachePath;
+    } finally {
+      cleanup();
+    }
+  }
+
   /**
    * Create an isolated worktree from a local repo cache.
-   * Fetch + worktree creation for the same repo must be serialized by the caller.
+   * Fetch + worktree creation for the same repo must be serialized by the caller
+   * (or via `withRepoLock`).
    */
   createWorktree(input: {
     taskId: string;
@@ -31,12 +97,107 @@ export class WorkspaceManager {
       throw new Error(`Repo cache missing: ${input.repoCachePath}`);
     }
 
-    const base = input.baseRef ?? "HEAD";
-    execFileSync(
-      "git",
-      ["worktree", "add", "-b", input.branch, worktreePath, base],
-      { cwd: input.repoCachePath, stdio: "pipe" },
+    const base = resolveBaseRef(input.repoCachePath, input.baseRef);
+    const branchExists = gitRefExists(
+      input.repoCachePath,
+      `refs/heads/${input.branch}`,
     );
+    const args = branchExists
+      ? ["worktree", "add", worktreePath, input.branch]
+      : ["worktree", "add", "-b", input.branch, worktreePath, base];
+    execFileSync("git", args, { cwd: input.repoCachePath, stdio: "pipe" });
     return { workspacePath: worktreePath, branch: input.branch };
   }
+
+  /** Remove a task's worktree cleanly when archiving or garbage-collecting. */
+  removeWorktree(repoCachePath: string, worktreePath: string): void {
+    if (!existsSync(repoCachePath)) return;
+    try {
+      execFileSync("git", ["worktree", "remove", "--force", worktreePath], {
+        cwd: repoCachePath,
+        stdio: "pipe",
+      });
+      execFileSync("git", ["worktree", "prune"], {
+        cwd: repoCachePath,
+        stdio: "pipe",
+      });
+    } catch {
+      /* best-effort cleanup */
+    }
+  }
+}
+
+function gitRefExists(repoPath: string, ref: string): boolean {
+  try {
+    execFileSync("git", ["show-ref", "--verify", "--quiet", ref], {
+      cwd: repoPath,
+      stdio: "pipe",
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function resolveBaseRef(repoPath: string, preferred?: string): string {
+  const candidates = [
+    ...(preferred ? [preferred, `refs/heads/${preferred}`, `origin/${preferred}`] : []),
+    "HEAD",
+    "main",
+    "master",
+  ];
+  for (const ref of candidates) {
+    try {
+      execFileSync("git", ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], {
+        cwd: repoPath,
+        stdio: "pipe",
+      });
+      return ref;
+    } catch {
+      continue;
+    }
+  }
+  return preferred ?? "HEAD";
+}
+
+function buildGitAuth(
+  repo: RepositoryRecord,
+  auth: GitAuthOptions | undefined,
+  dataRoot: string,
+): { gitArgs: string[]; env: NodeJS.ProcessEnv; cleanup: () => void } {
+  const env: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: "0" };
+  const gitArgs: string[] = [];
+  let tempKeyPath: string | null = null;
+
+  if (repo.authMode === "token" && auth?.token) {
+    const basic = Buffer.from(`x-access-token:${auth.token}`).toString("base64");
+    gitArgs.push("-c", `http.extraHeader=Authorization: Basic ${basic}`);
+  } else if (repo.authMode === "ssh" && auth?.sshKey) {
+    if (auth.sshKey.includes("PRIVATE KEY")) {
+      const tmpDir = join(dataRoot, "run", "git-ssh");
+      mkdirSync(tmpDir, { recursive: true, mode: 0o700 });
+      tempKeyPath = join(tmpDir, `${repo.id}-${process.pid}-${Date.now()}.key`);
+      writeFileSync(tempKeyPath, auth.sshKey.endsWith("\n") ? auth.sshKey : `${auth.sshKey}\n`, {
+        mode: 0o600,
+      });
+      chmodSync(tempKeyPath, 0o600);
+      env.GIT_SSH_COMMAND = `ssh -i ${JSON.stringify(tempKeyPath)} -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new`;
+    } else {
+      env.GIT_SSH_COMMAND = `ssh -i ${JSON.stringify(auth.sshKey)} -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new`;
+    }
+  }
+
+  return {
+    gitArgs,
+    env,
+    cleanup: () => {
+      if (tempKeyPath) {
+        try {
+          rmSync(tempKeyPath, { force: true });
+        } catch {
+          /* ignore */
+        }
+      }
+    },
+  };
 }

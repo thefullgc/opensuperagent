@@ -21,6 +21,7 @@ import { RouterTools, RouterLoop } from "./router/index.js";
 import { buildRouterSystemPrompt } from "./router/prompts.js";
 import { WorkerControls, WorkerLoop } from "./worker/index.js";
 import { buildWorkerPrompt } from "./worker/loop.js";
+import { TaskDagService } from "./worker/dag.js";
 import { readProjectContext } from "./worker/project-context.js";
 import { buildWatchdogSystemPrompt } from "./watchdog/index.js";
 import type { ModelSelection } from "./types.js";
@@ -34,6 +35,13 @@ import { Adapters } from "./channels/adapters/index.js";
 import { GithubPolling } from "./channels/github-polling.js";
 import { FeishuConnection } from "./channels/feishu-connection.js";
 import { ChannelManager } from "./channels/manager.js";
+import { McpManager } from "./mcp/manager.js";
+import {
+  AllowAllPolicyGate,
+  JournalAuditSink,
+  type RuntimeHooks,
+} from "./runtime/hooks.js";
+import { RetentionService } from "./runtime/retention.js";
 import type { IngressInput } from "./types.js";
 import type { LlmConfig } from "./llm/types.js";
 import type { IngressResult } from "./ingress/index.js";
@@ -77,6 +85,10 @@ export class App {
   readonly githubPolling: GithubPolling;
   readonly feishuConnection: FeishuConnection;
   readonly channelManager: ChannelManager;
+  readonly hooks: RuntimeHooks;
+  readonly mcp: McpManager;
+  readonly dag: TaskDagService;
+  readonly retention: RetentionService;
   private readonly backend: ExecutionBackend;
   private readonly hasTestFacade: boolean;
   get engineMode(): "pizza" {
@@ -87,6 +99,7 @@ export class App {
   }
 
   private pumpTimer: NodeJS.Timeout | null = null;
+  private wakeTimer: NodeJS.Timeout | null = null;
   private stopping = false;
   private pendingPumps = new Set<Promise<void>>();
   private lastPumpError: {
@@ -160,23 +173,50 @@ export class App {
       if (source === "schedule") return true;
       if (source === "github" || source === "feishu" || source === "webhook")
         return this.settings.adapters[source].enabled;
+      if (source === "discord" || source === "telegram")
+        return this.settings.channels.some(
+          (c) => c.type === source && c.enabled,
+        );
       return config.sources.some((s) => s.source === source);
     });
     this.scheduler = new Scheduler(config.schedules, {
-      submit: (input) => this.submitExternal(input),
+      submit: (input) => {
+        const res = this.submitExternal(input);
+        this.requestPump();
+        return res;
+      },
       events: this.events,
+      store: this.store,
     });
-    this.delivery = new DeliveryService(this.store, (delivery, error) =>
-      this.events.emit({
-        scope: "system",
-        kind: "delivery",
-        summary: `Delivery ${delivery.id} ${delivery.status}${error ? `: ${this.settings.redact(error)}` : ""}`,
-        payload: {
-          deliveryId: delivery.id,
-          channel: delivery.channel,
-          status: delivery.status,
-        },
-      }),
+    this.hooks = {
+      policy: new AllowAllPolicyGate(),
+      audit: new JournalAuditSink(this.events, (msg) =>
+        this.settings.redact(msg),
+      ),
+    };
+    this.mcp = new McpManager(this.settings, this.events, this.hooks);
+    this.dag = new TaskDagService(this.store, this.events, () =>
+      this.requestPump(),
+    );
+    this.delivery = new DeliveryService(
+      this.store,
+      (delivery, error) =>
+        this.events.emit({
+          scope: "system",
+          kind: "delivery",
+          summary: `Delivery ${delivery.id} ${delivery.status}${error ? `: ${this.settings.redact(error)}` : ""}`,
+          payload: {
+            deliveryId: delivery.id,
+            channel: delivery.channel,
+            status: delivery.status,
+          },
+        }),
+      {
+        maxRetryAttempts: config.delivery.max_retry_attempts,
+        baseRetryMs: config.delivery.base_retry_ms,
+        onEnqueue: () => this.requestPump(),
+        onScheduleRetry: (delayMs) => this.requestPump(delayMs + 50),
+      },
     );
     this.delivery.register(this.adapters.github);
     this.delivery.register(this.adapters.feishu);
@@ -185,6 +225,13 @@ export class App {
     this.delivery.register(this.adapters.telegram);
     this.console = new ConsoleChannelIngress(this.ingress);
     this.workspaces = new WorkspaceManager(this.paths);
+    this.retention = new RetentionService(
+      this.store,
+      this.paths,
+      config,
+      this.workspaces,
+      this.events,
+    );
     this.runner = new CommandRunner(
       this.store,
       this.paths,
@@ -204,10 +251,20 @@ export class App {
         get: (id) => this.store.catalog.getDefinition(id),
         list: () => this.store.catalog.listActiveDefinitions(),
       },
+      {
+        getRepoAuth: (repoId) => {
+          const secret = this.settings.getRepoSecret(repoId);
+          if (!secret) return undefined;
+          const repo = this.store.repositories.get(repoId);
+          return repo?.authMode === "ssh" ? { sshKey: secret } : { token: secret };
+        },
+        onTaskSettled: (taskId) => this.dag.onTaskSettled(taskId),
+      },
     );
     this.workerControls = new WorkerControls(
       this.store,
       this.delivery,
+      (taskId) => this.dag.onTaskSettled(taskId),
     );
 
     const deps = {
@@ -227,6 +284,9 @@ export class App {
       routerSystemPrompt: () => this.routerPrompt(),
       redact: (message: string) => this.settings.redact(message),
       workerBudget: config.worker,
+      mcp: this.mcp,
+      hooks: this.hooks,
+      onWake: () => this.requestPump(),
     };
     // Shell runner keeps every Pizza facade in this process. Session runner
     // moves Worker facades into bwrap; Router and Watchdog stay in-process.
@@ -263,6 +323,7 @@ export class App {
       this.paths,
       this.events,
       config,
+      this.delivery,
     );
     this.supervisor = new Supervisor(
       this.store,
@@ -274,16 +335,17 @@ export class App {
       this.settings,
       this.store,
       this.adapters.github,
-      (input) => this.submitExternal(input),
+      (input) => {
+        this.submitExternal(input);
+        this.requestPump();
+      },
     );
     this.feishuConnection = new FeishuConnection(
       this.settings,
       this.adapters.feishu,
       (input) => {
         this.submitExternal(input);
-        queueMicrotask(() => {
-          void this.pump();
-        });
+        this.requestPump();
       },
       this.events,
     );
@@ -291,11 +353,10 @@ export class App {
       this.settings,
       (input) => {
         this.submitExternal(input);
-        queueMicrotask(() => {
-          void this.pump();
-        });
+        this.requestPump();
       },
       this.events,
+      this.store,
     );
   }
 
@@ -332,13 +393,18 @@ export class App {
     await this.delivery.flushPending();
 
     this.supervisor.start();
+    this.retention.start();
+    this.mcp.reconcile();
     this.githubPolling.reconcile();
     this.feishuConnection.reconcile();
     this.channelManager.reconcile();
+    // Event-driven wake-ups handle active traffic immediately; this fallback
+    // sweep handles scheduled cron minutes, operation polling and retry timers.
     this.pumpTimer = setInterval(() => {
       void this.pump();
-    }, 400);
+    }, this.config.instance.pump_fallback_ms);
     this.pumpTimer.unref();
+    this.requestPump();
 
     this.events.emit({
       scope: "system",
@@ -354,16 +420,39 @@ export class App {
       clearInterval(this.pumpTimer);
       this.pumpTimer = null;
     }
+    if (this.wakeTimer) {
+      clearTimeout(this.wakeTimer);
+      this.wakeTimer = null;
+    }
     this.stopping = true;
+    this.retention.stop();
     this.githubPolling.stop();
     this.feishuConnection.stop();
     await this.channelManager.stop();
     this.supervisor.stop();
     await this.sessions.closeAll();
+    await this.mcp.close();
     await Promise.allSettled([...this.pendingPumps]);
     await this.backend.close();
     this.lock.release();
     this.store.close();
+  }
+
+  /**
+   * Schedule an event-driven pump wake-up. Coalesces bursts into a single tick
+   * so idle instances do not spin on 400ms SQLite polls.
+   */
+  requestPump(delayMs = 15): void {
+    if (this.stopping || !this.pumpTimer) return;
+    if (this.wakeTimer) {
+      if (delayMs > 0) return;
+      clearTimeout(this.wakeTimer);
+    }
+    this.wakeTimer = setTimeout(() => {
+      this.wakeTimer = null;
+      void this.pump();
+    }, Math.max(0, delayMs));
+    this.wakeTimer.unref();
   }
 
   submitConsole(input: {
@@ -403,6 +492,7 @@ export class App {
     ) {
       this.handleStop(result.decision.taskId);
     }
+    this.requestPump(0);
     return result;
   }
 
@@ -439,12 +529,13 @@ export class App {
     return count;
   }
 
-  /** Router prompt rebuilt per call so definition edits apply at once. */
+  /** Router prompt rebuilt per call so definition and repository edits apply at once. */
   routerPrompt(): string {
     return buildRouterSystemPrompt(
       this.config,
       this.store.catalog.listActiveDefinitions(),
       this.config.router.instructions,
+      this.store.repositories.list(),
     );
   }
 
@@ -464,6 +555,10 @@ export class App {
         task.definition.systemPrompt,
         task.definition.skills,
         readProjectContext(task.workspacePath),
+        {
+          mcpServers: task.definition.mcpServers,
+          canSpawnSubtasks: task.definition.canSpawnSubtasks,
+        },
       ),
       selection: task.definition.modelSelection ?? null,
     };
@@ -492,6 +587,27 @@ export class App {
             JSON.stringify({ messageId, chatId: payload.chatId }),
             new Date().toISOString(),
           );
+      } else if (
+        (input.source === "discord" || input.source === "telegram") &&
+        input.threadId &&
+        !accepted.duplicate &&
+        accepted.trigger.status !== "ignored"
+      ) {
+        const instanceId = (input.payload as { instanceId?: unknown } | null)
+          ?.instanceId;
+        if (typeof instanceId === "string" && instanceId.length > 0) {
+          this.store.db
+            .prepare(
+              `INSERT INTO channel_routes (channel, thread_id, target, updated_at) VALUES (?, ?, ?, ?)
+            ON CONFLICT(channel, thread_id) DO UPDATE SET target = excluded.target, updated_at = excluded.updated_at`,
+            )
+            .run(
+              input.source,
+              input.threadId,
+              JSON.stringify({ instanceId }),
+              new Date().toISOString(),
+            );
+        }
       }
       return accepted;
     });
@@ -602,11 +718,9 @@ export class App {
         sent > 0 ||
         completed.length > 0
       ) {
-        this.events.emit({
-          scope: "system",
-          kind: "pump",
-          summary: `router=${routed} workers=${worked} watchdog=${watched} scheduled=${scheduled} deliveries=${sent} ops=${completed.length}`,
-        });
+        // Chain another immediate pass while work is still flowing (e.g. Router
+        // just spawned a Task or a subtask just unlocked its downstream DAG).
+        this.requestPump(10);
       }
     } catch (err) {
       console.error("[pump]", err);

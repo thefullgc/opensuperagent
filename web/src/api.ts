@@ -15,6 +15,8 @@ export interface WorkerDefinition {
   cli?: { allowShell: boolean };
   skills: string[];
   modelSelection?: { providerId: string; model: string };
+  mcpServers?: string[];
+  canSpawnSubtasks?: boolean;
 }
 export interface Task {
   id: string;
@@ -23,6 +25,8 @@ export interface Task {
   originTriggerId: string;
   workspacePath: string;
   branch: string | null;
+  parentTaskId?: string | null;
+  repoId?: string | null;
   status: TaskStatus;
   result: {
     outcome: string;
@@ -34,6 +38,120 @@ export interface Task {
   updatedAt: string;
   source: string;
   runCount: number;
+}
+export interface TaskDependency {
+  taskId: string;
+  dependsOnTaskId: string;
+  condition: "completed" | "settled";
+  createdAt: string;
+}
+export interface TaskDag {
+  rootTaskId: string;
+  tasks: Task[];
+  edges: TaskDependency[];
+}
+export interface RepositoryInfo {
+  id: string;
+  name: string;
+  url: string;
+  defaultBranch: string;
+  authMode: "none" | "token" | "ssh";
+  secretRef: string | null;
+  secretConfigured?: boolean;
+  cachePath: string;
+  createdAt: string;
+  updatedAt: string;
+}
+export interface ScheduleInfo {
+  id: string;
+  cron: string;
+  objective: string;
+  enabled: boolean;
+  definition: string | null;
+  repoId: string | null;
+  lastFiredAt: string | null;
+  source: "config" | "db";
+  createdAt: string;
+  updatedAt: string;
+}
+export interface McpToolInfo {
+  name: string;
+  description?: string;
+  inputSchema?: Record<string, unknown>;
+}
+export interface McpServerInfo {
+  id: string;
+  name: string;
+  transport: "stdio" | "http";
+  enabled: boolean;
+  command?: string;
+  args: string[];
+  envKeys: string[];
+  url?: string;
+  headerKeys: string[];
+  timeoutMs: number;
+  allowedTools: string[];
+  createdAt: string;
+}
+export interface McpServerLiveStatus {
+  id: string;
+  name: string;
+  transport: "stdio" | "http";
+  enabled: boolean;
+  state: "disabled" | "idle" | "connected" | "failed";
+  tools: McpToolInfo[];
+  lastError: string | null;
+  lastConnectedAt: string | null;
+}
+export interface RetentionReport {
+  journalDeleted: number;
+  blobsDeleted: number;
+  operationDirsDeleted: number;
+  workspacesCleaned: number;
+  ranAt: string;
+}
+export interface MetricsInfo {
+  tokens: {
+    inputTokens: number;
+    outputTokens: number;
+    estimatedCostUsd: number;
+    byOwner: {
+      taskId: string;
+      inputTokens: number;
+      outputTokens: number;
+      runs: number;
+    }[];
+  };
+  tasks: {
+    total: number;
+    active: number;
+    waiting: number;
+    pending: number;
+    completed: number;
+    failed: number;
+    cancelled: number;
+    blockedByDag: number;
+    subtasks: number;
+  };
+  mcp: {
+    configured: number;
+    connected: number;
+    tools: number;
+    servers: McpServerLiveStatus[];
+  };
+  schedules: { total: number; enabled: number };
+  repositories: { total: number };
+  retention: {
+    config: {
+      journal_days: number;
+      completed_task_days: number;
+      blob_days: number;
+      operation_log_days: number;
+      gc_interval_hours: number;
+    };
+    lastReport: RetentionReport | null;
+  };
+  generatedAt: string;
 }
 export interface JournalEvent {
   id: string;
@@ -99,6 +217,8 @@ export interface Source {
 export interface Run {
   id: string;
   status: string;
+  inputTokens?: number | null;
+  outputTokens?: number | null;
   createdAt: string;
   updatedAt: string;
   inputs: {
@@ -185,6 +305,10 @@ export interface TaskFlow {
     status: string;
     createdAt: string;
   }[];
+  subtasks?: Task[];
+  dependencies?: TaskDependency[];
+  dependents?: TaskDependency[];
+  dag?: TaskDag | null;
 }
 export interface HealthQueue {
   pending: number;
@@ -282,6 +406,7 @@ export interface RuntimeSettings {
     "github" | "feishu" | "webhook" | "discord" | "telegram",
     Record<string, string | boolean | string[]>
   >;
+  mcpServers?: McpServerInfo[];
 }
 export interface FeishuConnectionStatus {
   mode: "websocket" | "webhook";
@@ -521,6 +646,89 @@ export const api = {
   stop: (id: string) =>
     req(`/api/tasks/${id}/stop`, { method: "POST", body: "{}" }),
   system: () => req<SystemInfo>("/api/system"),
+  metrics: () => req<MetricsInfo>("/api/metrics"),
+  runGc: () => req<RetentionReport>("/api/system/gc", { method: "POST", body: "{}" }),
+  taskDag: (id: string) => req<TaskDag>(`/api/tasks/${encodeURIComponent(id)}/dag`),
+  repos: () => req<{ repositories: RepositoryInfo[] }>("/api/repos"),
+  saveRepo: (
+    id: string,
+    input: {
+      name: string;
+      url: string;
+      defaultBranch: string;
+      authMode: "none" | "token" | "ssh";
+      secret?: string;
+    },
+  ) =>
+    req<{ repository: RepositoryInfo }>(`/api/repos/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      body: JSON.stringify(input),
+    }),
+  deleteRepo: (id: string) =>
+    req<{ ok: boolean }>(`/api/repos/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  syncRepo: (id: string) =>
+    req<{ ok: boolean; cachePath: string; latencyMs: number }>(
+      `/api/repos/${encodeURIComponent(id)}/sync`,
+      { method: "POST", body: "{}" },
+    ),
+  schedules: () => req<{ schedules: ScheduleInfo[] }>("/api/schedules"),
+  saveSchedule: (
+    id: string,
+    input: {
+      cron: string;
+      objective: string;
+      enabled: boolean;
+      definition?: string | null;
+      repoId?: string | null;
+    },
+  ) =>
+    req<{ schedule: ScheduleInfo; schedules: ScheduleInfo[] }>(
+      `/api/schedules/${encodeURIComponent(id)}`,
+      { method: "PUT", body: JSON.stringify(input) },
+    ),
+  deleteSchedule: (id: string) =>
+    req<{ ok: boolean; schedules: ScheduleInfo[] }>(
+      `/api/schedules/${encodeURIComponent(id)}`,
+      { method: "DELETE" },
+    ),
+  runSchedule: (id: string) =>
+    req<{ ok: boolean }>(`/api/schedules/${encodeURIComponent(id)}/run`, {
+      method: "POST",
+      body: "{}",
+    }),
+  mcpServers: () =>
+    req<{ servers: McpServerInfo[]; status: McpServerLiveStatus[] }>(
+      "/api/mcp/servers",
+    ),
+  saveMcpServer: (
+    id: string,
+    input: {
+      name: string;
+      transport: "stdio" | "http";
+      enabled: boolean;
+      command?: string;
+      args?: string[];
+      env?: Record<string, string>;
+      url?: string;
+      headers?: Record<string, string>;
+      timeoutMs?: number;
+      allowedTools?: string[];
+    },
+  ) =>
+    req<{ servers: McpServerInfo[]; status: McpServerLiveStatus[] }>(
+      `/api/mcp/servers/${encodeURIComponent(id)}`,
+      { method: "PUT", body: JSON.stringify(input) },
+    ),
+  deleteMcpServer: (id: string) =>
+    req<{ ok: boolean; servers: McpServerInfo[]; status: McpServerLiveStatus[] }>(
+      `/api/mcp/servers/${encodeURIComponent(id)}`,
+      { method: "DELETE" },
+    ),
+  testMcpServer: (id: string) =>
+    req<{ ok: boolean; tools: McpToolInfo[]; latencyMs: number }>(
+      `/api/mcp/servers/${encodeURIComponent(id)}/test`,
+      { method: "POST", body: "{}" },
+    ),
 };
 // Polling also covers state changes without journal events and authenticated deployments.
 export function subscribeEvents(

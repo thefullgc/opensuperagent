@@ -34,6 +34,15 @@ const httpUrl = z
   }, "Use an HTTP(S) URL without credentials, query or fragment")
   .transform((s) => s.replace(/\/+$/, ""));
 const names = z.array(z.string().trim().min(1).max(200)).max(200);
+export const ModelMetaSchema = z.object({
+  contextWindow: z.number().int().min(1024).max(10_000_000).optional(),
+  maxTokens: z.number().int().min(64).max(262_144).optional(),
+  reasoning: z.boolean().optional(),
+  thinkingLevel: z.enum(["off", "low", "medium", "high"]).optional(),
+  inputCostPer1M: z.number().min(0).optional(),
+  outputCostPer1M: z.number().min(0).optional(),
+});
+export type ModelMeta = z.infer<typeof ModelMetaSchema>;
 export const ProviderSchema = z.object({
   id: z.string().regex(/^[a-zA-Z0-9_-]{1,60}$/),
   name: z.string().trim().min(1).max(100),
@@ -44,8 +53,25 @@ export const ProviderSchema = z.object({
   apiKey: z.string().max(4096).default(""),
   models: names.default([]),
   maxTokens: z.number().int().min(64).max(262144).default(8192),
+  modelConfigs: z.record(z.string(), ModelMetaSchema).default({}),
 });
 export type Provider = z.infer<typeof ProviderSchema>;
+
+export const McpServerSchema = z.object({
+  id: z.string().regex(/^[a-zA-Z0-9_-]{1,60}$/),
+  name: z.string().trim().min(1).max(100),
+  transport: z.enum(["stdio", "http"]),
+  enabled: z.boolean().default(true),
+  command: z.string().trim().max(500).optional(),
+  args: z.array(z.string().max(1000)).max(64).default([]),
+  env: z.record(z.string(), z.string()).default({}),
+  url: z.union([httpUrl, z.literal("")]).optional(),
+  headers: z.record(z.string(), z.string()).default({}),
+  timeoutMs: z.number().int().min(1000).max(300_000).default(30_000),
+  allowedTools: z.array(z.string().trim().min(1).max(200)).max(200).default([]),
+  createdAt: z.string().default(""),
+});
+export type McpServerConfig = z.infer<typeof McpServerSchema>;
 const selection = z.object({
   providerId: z.string(),
   model: z.string().trim().min(1).max(200),
@@ -149,6 +175,8 @@ const Schema = z.object({
   routing: RoutingSchema.default({ router: null, worker: null, profiles: {} }),
   adapters: AdaptersSchema.prefault({}),
   channels: z.array(ChannelInstanceSchema).default([]),
+  mcpServers: z.array(McpServerSchema).default([]),
+  repoSecrets: z.record(z.string(), z.string()).default({}),
   owner: OwnerSchema.nullable().default(null),
   sessions: z.array(SessionSchema).default([]),
   setup: SetupSchema.prefault({}),
@@ -276,6 +304,79 @@ export class SettingsStore {
     this.commit(next);
   }
 
+  get mcpServers(): McpServerConfig[] {
+    return structuredClone(this.state.mcpServers);
+  }
+
+  mcpServer(id: string): McpServerConfig | null {
+    return structuredClone(
+      this.state.mcpServers.find((server) => server.id === id) ?? null,
+    );
+  }
+
+  saveMcpServer(input: unknown): McpServerConfig {
+    const parsed = McpServerSchema.parse(input);
+    if (parsed.transport === "stdio" && !parsed.command)
+      throw new SettingsError("stdio MCP server requires a command");
+    if (parsed.transport === "http" && !parsed.url)
+      throw new SettingsError("http MCP server requires a URL");
+    const next = structuredClone(this.state);
+    const index = next.mcpServers.findIndex((s) => s.id === parsed.id);
+    const existing = index >= 0 ? next.mcpServers[index]! : null;
+    // Preserve stored secret values when empty strings are submitted for existing keys.
+    const mergeSecretMap = (
+      incoming: Record<string, string>,
+      prior: Record<string, string> | undefined,
+    ) => {
+      const merged: Record<string, string> = {};
+      for (const [k, v] of Object.entries(incoming)) {
+        merged[k] = v === "" && prior?.[k] ? prior[k]! : v;
+      }
+      return merged;
+    };
+    const record: McpServerConfig = {
+      ...parsed,
+      env: mergeSecretMap(parsed.env, existing?.env),
+      headers: mergeSecretMap(parsed.headers, existing?.headers),
+      createdAt: existing?.createdAt || new Date().toISOString(),
+    };
+    if (index >= 0) next.mcpServers[index] = record;
+    else next.mcpServers.push(record);
+    this.commit(next);
+    return structuredClone(record);
+  }
+
+  deleteMcpServer(id: string): void {
+    const next = structuredClone(this.state);
+    const before = next.mcpServers.length;
+    next.mcpServers = next.mcpServers.filter((s) => s.id !== id);
+    if (next.mcpServers.length === before)
+      throw new SettingsError("MCP server not found", 404);
+    this.commit(next);
+  }
+
+  setRepoSecret(repoId: string, secret: string): void {
+    const next = structuredClone(this.state);
+    if (secret) next.repoSecrets[repoId] = secret;
+    else delete next.repoSecrets[repoId];
+    this.commit(next);
+  }
+
+  getRepoSecret(repoId: string): string | undefined {
+    return this.state.repoSecrets[repoId];
+  }
+
+  hasRepoSecret(repoId: string): boolean {
+    return Boolean(this.state.repoSecrets[repoId]);
+  }
+
+  deleteRepoSecret(repoId: string): void {
+    if (!(repoId in this.state.repoSecrets)) return;
+    const next = structuredClone(this.state);
+    delete next.repoSecrets[repoId];
+    this.commit(next);
+  }
+
   get adapters(): AdaptersConfig {
     return structuredClone(this.state.adapters);
   }
@@ -311,6 +412,20 @@ export class SettingsStore {
             .map(([key, value]) => [key, value]),
         ),
         tokenConfigured: !!(c.config as { token?: string }).token,
+      })),
+      mcpServers: this.state.mcpServers.map((s) => ({
+        id: s.id,
+        name: s.name,
+        transport: s.transport,
+        enabled: s.enabled,
+        command: s.command,
+        args: [...s.args],
+        envKeys: Object.keys(s.env),
+        url: s.url,
+        headerKeys: Object.keys(s.headers),
+        timeoutMs: s.timeoutMs,
+        allowedTools: [...s.allowedTools],
+        createdAt: s.createdAt,
       })),
       owner: this.owner,
       setup: {
@@ -436,6 +551,7 @@ export class SettingsStore {
       throw new SettingsError(
         `Model ${selection.model} is not configured on provider ${provider.id}`,
       );
+    const meta = provider.modelConfigs?.[selection.model];
     return {
       provider: provider.id,
       protocol: provider.protocol,
@@ -443,7 +559,12 @@ export class SettingsStore {
       apiKey: provider.apiKey,
       routerModel: selection.model,
       workerModel: selection.model,
-      maxTokens: provider.maxTokens,
+      maxTokens: meta?.maxTokens ?? provider.maxTokens,
+      contextWindow: meta?.contextWindow,
+      reasoning: meta?.reasoning,
+      thinkingLevel: meta?.thinkingLevel,
+      inputCostPer1M: meta?.inputCostPer1M,
+      outputCostPer1M: meta?.outputCostPer1M,
     };
   }
   resolve(owner: "router" | "worker", profile?: string): LlmConfig {
@@ -454,6 +575,7 @@ export class SettingsStore {
           this.state.routing.worker;
     if (!route) throw new SettingsError(`No model configured for ${owner}`);
     const provider = this.provider(route.providerId);
+    const meta = provider.modelConfigs?.[route.model];
     return {
       provider: provider.id,
       protocol: provider.protocol,
@@ -461,7 +583,12 @@ export class SettingsStore {
       apiKey: provider.apiKey,
       routerModel: route.model,
       workerModel: route.model,
-      maxTokens: provider.maxTokens,
+      maxTokens: meta?.maxTokens ?? provider.maxTokens,
+      contextWindow: meta?.contextWindow,
+      reasoning: meta?.reasoning,
+      thinkingLevel: meta?.thinkingLevel,
+      inputCostPer1M: meta?.inputCostPer1M,
+      outputCostPer1M: meta?.outputCostPer1M,
     };
   }
   get owner(): { username: string; createdAt: string } | null {
@@ -583,6 +710,11 @@ export class SettingsStore {
       ...this.state.sessions.map((session) => session.token),
       ...this.state.channels.map((c) => (c.config as { token?: string }).token ?? ""),
       ...this.state.providers.map((p) => p.apiKey),
+      ...Object.values(this.state.repoSecrets),
+      ...this.state.mcpServers.flatMap((s) => [
+        ...Object.values(s.env),
+        ...Object.values(s.headers),
+      ]),
       ...Object.entries(secretFields).flatMap(([name, keys]) =>
         keys.map(
           (key) =>
@@ -596,7 +728,7 @@ export class SettingsStore {
       ),
     ];
     for (const secret of secrets
-      .filter(Boolean)
+      .filter((s) => Boolean(s) && s.length >= 4)
       .sort((a, b) => b.length - a.length))
       result = result.split(secret).join("[REDACTED]");
     return result;

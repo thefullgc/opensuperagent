@@ -1,0 +1,22 @@
+[Unit]
+Description=OpenSuperAgent 24/7 Cloud Agent Platform
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Run as a dedicated non-root user
+User=opensuperagent
+Group=opensuperagent
+WorkingDirectory=/var/lib/opensuperagent
+Environment=OPENSUPERAGENT_DATA_ROOT=/var/lib/opensuperagent
+# Environment=OPENSUPERAGENT_ADMIN_TOKEN=change-me
+ExecStart=/usr/bin/env opensuperagent serve --config /etc/opensuperagent/config.yaml
+Restart=on-failure
+RestartSec=5
+# Delegate cgroup v2 subtree so Linux bwrap backend can enforce per-Task limits
+Delegate=yes
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

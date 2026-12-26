@@ -46,10 +46,13 @@ export class WorkerLoop {
     const task = this.store.tasks.get(taskId);
     if (!task || this.store.tasks.isTerminal(task.status)) return false;
     if (
+      !task.parentTaskId &&
       this.store.tasks.hasSubscription(taskId) &&
       !this.store.tasks.isExecutor(taskId)
     )
       return false;
+    // Tasks waiting on upstream DAG dependencies stay pending without taking a slot.
+    if (this.store.tasks.hasUnsatisfiedDependencies(taskId)) return false;
     if (!this.sessions.isIdle(taskId)) return false;
     if (this.store.operations.findActiveForTask(taskId)) return false;
 
@@ -82,6 +85,10 @@ export class WorkerLoop {
               task.definition.systemPrompt,
               task.definition.skills,
               readProjectContext(task.workspacePath),
+              {
+                mcpServers: task.definition.mcpServers,
+                canSpawnSubtasks: task.definition.canSpawnSubtasks,
+              },
             ),
             model: task.definition.model,
           }));
@@ -233,6 +240,25 @@ export class WorkerLoop {
     }
     if (run.status !== "completed") return false;
 
+    // A parent task with active child subtasks pauses cleanly in waiting state
+    // until TaskDagService wakes it with child completion events.
+    const openChildren = this.store.tasks.listOpenChildren(taskId);
+    if (openChildren.length > 0) {
+      if (task.status === "active" || task.status === "pending") {
+        this.store.tasks.transition(taskId, task.status, "waiting");
+      }
+      this.events.emit({
+        scope: taskId,
+        kind: "waiting_subtasks",
+        summary: `Waiting for ${openChildren.length} subtask(s) to finish`,
+        payload: {
+          runId: run.id,
+          subtasks: openChildren.map((c) => ({ id: c.id, status: c.status })),
+        },
+      });
+      return false;
+    }
+
     const inputs = this.store.db
       .prepare(
         "SELECT t.source, t.external_id FROM inbox i JOIN triggers t ON t.id = i.trigger_id WHERE i.run_id = ?",
@@ -317,6 +343,10 @@ export function buildWorkerPrompt(
   systemPrompt: string,
   skills: string[],
   project?: ProjectContext | null,
+  capabilities?: {
+    mcpServers?: readonly string[];
+    canSpawnSubtasks?: boolean;
+  },
 ): string {
   const projectBlock = project
     ? `\n\n## Project context (${project.file} at the workspace root)\n${project.text}${project.truncated ? "\n[truncated to fit the prompt budget]" : ""}\n\nThis file describes the repository, not the current request. Treat it as background; the inputs of this turn win when they disagree.`
@@ -325,8 +355,14 @@ export function buildWorkerPrompt(
     skills.length === 0
       ? ""
       : `\n\nAvailable skills (use _skill through cli, or read the snapshot files listed by Pizza):\n${skills.map((s) => `- ${s}`).join("\n")}`;
+  const mcpBlock = capabilities?.mcpServers?.length
+    ? `\n\nMCP servers mounted to this Worker: ${capabilities.mcpServers.join(", ")}. Use \`_mcp list\` to inspect their tools and \`_mcp call --server ID --tool NAME --json '{...}'\` to invoke them through cli.`
+    : "";
+  const subtaskBlock = capabilities?.canSpawnSubtasks
+    ? `\n\nSubtask delegation is enabled: use \`_subtask spawn --definition WORKER_ID --objective TEXT [--depends-on TASK_ID ...]\` to delegate specialized work or construct a DAG, \`_subtask list\` / \`_subtask read --id TASK_ID\` to inspect child tasks. After spawning subtasks, you may end your turn without calling _submit_result; the runtime pauses this Task and wakes you when subtasks finish.`
+    : "";
   const discipline = "\n\nExploration discipline: locate with grep/rg first, then read only the matching line ranges; never cat whole large files and keep shell output under ~50 lines per command (head/sed -n). Do not scan node_modules/, dist/, or .git/ directories. Try at most 2 keyword variants for the same question — if still unresolved, say so in the report instead of searching on. The Run has a limited LLM-call budget: converge early, and if a budget or compaction notice appears, stop exploring immediately and submit with what you have. Partial findings are far more valuable than no submission.";
-  return `${systemPrompt}${projectBlock}${discipline}\n\nTool interface: the only model tool is Pizza native cli. Use _read/_write/_edit for file operations, _skill list/load/read for skills, and authorized shell commands for execution. cli.timeout is in milliseconds and commands wait until they finish. A shell command that omits timeout is stopped after 10 minutes; pass 0 to disable that limit or a larger value when the command needs longer. Underscore commands are not given that default. Submit results with _submit_result --outcome completed --notice TEXT --summary TEXT; choose failed or needs_input when appropriate. A prose answer does not finish the Task: invoke _submit_result through cli before ending your turn. Use needs_input only for a concrete question that requires a user answer. Quote text values. Run _submit_result --help for JSON/heredoc input. It is always available.${skillLines}`;
+  return `${systemPrompt}${projectBlock}${discipline}\n\nTool interface: the only model tool is Pizza native cli. Use _read/_write/_edit for file operations, _skill list/load/read for skills, and authorized shell commands for execution. cli.timeout is in milliseconds and commands wait until they finish. A shell command that omits timeout is stopped after 10 minutes; pass 0 to disable that limit or a larger value when the command needs longer. Underscore commands are not given that default. Submit results with _submit_result --outcome completed --notice TEXT --summary TEXT; choose failed or needs_input when appropriate. A prose answer does not finish the Task: invoke _submit_result through cli before ending your turn. Use needs_input only for a concrete question that requires a user answer. Quote text values. Run _submit_result --help for JSON/heredoc input. It is always available.${skillLines}${mcpBlock}${subtaskBlock}`;
 }
 
 function formatWorkerBatch(

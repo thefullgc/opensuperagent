@@ -140,6 +140,7 @@ export class DiscordConnection {
           preview: text.slice(0, 200),
           payload: {
             text,
+            instanceId: this.instanceId,
             channelId,
             channelName,
             sender,

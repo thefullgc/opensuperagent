@@ -7,6 +7,7 @@ export class WorkerControls {
   constructor(
     private readonly store: Store,
     private readonly delivery: DeliveryService,
+    private readonly onTaskSettled?: (taskId: string) => void,
   ) {}
 
   definition(taskId: string) {
@@ -80,6 +81,21 @@ export class WorkerControls {
         });
         return result;
       }
+      const openChildren = this.store.tasks.listOpenChildren(input.taskId);
+      if (openChildren.length > 0) {
+        const result = {
+          ok: false as const,
+          reason: `open subtasks still running: ${openChildren.map((c) => `${c.id}(${c.status})`).join(", ")}`,
+        };
+        this.store.toolActions.recordOrGet({
+          sessionId: input.sessionId,
+          toolCallId: input.toolCallId,
+          runId: input.runId,
+          tool: "submit_result",
+          result,
+        });
+        return result;
+      }
     }
 
     const taskResult: TaskResult = {
@@ -104,6 +120,12 @@ export class WorkerControls {
         taskResult,
       );
 
+      // Subtasks report back to their parent Task via TaskDagService instead
+      // of posting raw intermediate results directly to the external chat channel.
+      if (task.parentTaskId) {
+        return null;
+      }
+
       const origin = this.store.triggers.get(task.originTriggerId);
       const channel =
         origin?.source === "console"
@@ -118,7 +140,9 @@ export class WorkerControls {
       });
     });
 
-    const result = { ok: true as const, deliveryId: delivery.id };
+    const result = delivery
+      ? { ok: true as const, deliveryId: delivery.id }
+      : { ok: true as const };
     this.store.toolActions.recordOrGet({
       sessionId: input.sessionId,
       toolCallId: input.toolCallId,
@@ -126,6 +150,9 @@ export class WorkerControls {
       tool: "submit_result",
       result,
     });
+    if (status === "completed" || status === "failed") {
+      this.onTaskSettled?.(task.id);
+    }
     return result;
   }
 }

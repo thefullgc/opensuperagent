@@ -128,6 +128,10 @@ export class ConsoleView {
         messages: sourceCounts
           .filter((s) => s.source !== "system")
           .reduce((n, s) => n + s.count, 0),
+        ...this.tokenTotals(),
+        repositories: store.repositories.list().length,
+        schedules: store.schedules.list().length,
+        mcpServers: this.app.settings.mcpServers.length,
       },
       agent: this.app.agentMode,
       generatedAt: new Date().toISOString(),
@@ -140,13 +144,16 @@ export class ConsoleView {
     const records = rows<{
       id: string;
       status: string;
+      inputTokens: number | null;
+      outputTokens: number | null;
       createdAt: string;
       updatedAt: string;
     }>(
       this.app.store.db
         .prepare(
-          `SELECT id, status, created_at AS createdAt,
-        updated_at AS updatedAt FROM runs WHERE session_id = ? ORDER BY created_at, rowid`,
+          `SELECT id, status, input_tokens AS inputTokens, output_tokens AS outputTokens,
+        created_at AS createdAt, updated_at AS updatedAt
+        FROM runs WHERE session_id = ? ORDER BY created_at, rowid`,
         )
         .all(session.id),
     );
@@ -289,6 +296,133 @@ export class ConsoleView {
         const delivery = store.deliveries.get(deliveryId!);
         return delivery ? [delivery] : [];
       }),
+      subtasks: store.tasks.listChildren(id),
+      dependencies: store.tasks.listDependencies(id),
+      dependents: store.tasks.listDependents(id),
+      dag: store.tasks.getDag(id),
+    };
+  }
+
+  private tokenTotals(): {
+    inputTokens: number;
+    outputTokens: number;
+    estimatedCostUsd: number;
+  } {
+    const totals = this.app.store.db
+      .prepare(
+        `SELECT COALESCE(SUM(input_tokens), 0) AS inp,
+                COALESCE(SUM(output_tokens), 0) AS outp
+         FROM runs`,
+      )
+      .get() as { inp: number; outp: number };
+    const inputTokens = Number(totals?.inp ?? 0);
+    const outputTokens = Number(totals?.outp ?? 0);
+    // Estimate cost per owner using configured model pricing when available.
+    const perOwner = rows<{ owner: string; inp: number; outp: number }>(
+      this.app.store.db
+        .prepare(
+          `SELECT s.owner,
+                  COALESCE(SUM(r.input_tokens), 0) AS inp,
+                  COALESCE(SUM(r.output_tokens), 0) AS outp
+           FROM sessions s
+           JOIN runs r ON r.session_id = s.id
+           GROUP BY s.owner`,
+        )
+        .all(),
+    );
+    let estimatedCostUsd = 0;
+    for (const row of perOwner) {
+      try {
+        const cfg = this.resolveOwnerPricing(row.owner);
+        if (!cfg) continue;
+        estimatedCostUsd +=
+          (Number(row.inp) / 1_000_000) * (cfg.inputCostPer1M ?? 0) +
+          (Number(row.outp) / 1_000_000) * (cfg.outputCostPer1M ?? 0);
+      } catch {
+        /* unconfigured provider */
+      }
+    }
+    return {
+      inputTokens,
+      outputTokens,
+      estimatedCostUsd: Math.round(estimatedCostUsd * 1_000_000) / 1_000_000,
+    };
+  }
+
+  private resolveOwnerPricing(owner: string) {
+    if (owner === "router" || owner === "watchdog") {
+      return this.app.settings.resolve("router");
+    }
+    const task = this.app.store.tasks.get(owner);
+    if (!task) return null;
+    return task.definition.modelSelection
+      ? this.app.settings.resolveSelection(task.definition.modelSelection)
+      : this.app.settings.resolve("worker", task.definition.model);
+  }
+
+  metrics() {
+    const { store } = this.app;
+    const allTasks = store.tasks.list();
+    const blockedByDag = allTasks.filter(
+      (t) =>
+        t.status === "pending" && store.tasks.hasUnsatisfiedDependencies(t.id),
+    ).length;
+    const mcpStatus = this.app.mcp.status();
+    const schedules = store.schedules.list();
+    const byTask = rows<{
+      taskId: string;
+      inputTokens: number;
+      outputTokens: number;
+      runs: number;
+    }>(
+      store.db
+        .prepare(
+          `SELECT s.owner AS taskId,
+                  COALESCE(SUM(r.input_tokens), 0) AS inputTokens,
+                  COALESCE(SUM(r.output_tokens), 0) AS outputTokens,
+                  COUNT(r.id) AS runs
+           FROM sessions s
+           JOIN runs r ON r.session_id = s.id
+           GROUP BY s.owner
+           ORDER BY (COALESCE(SUM(r.input_tokens), 0) + COALESCE(SUM(r.output_tokens), 0)) DESC
+           LIMIT 20`,
+        )
+        .all(),
+    );
+    return {
+      tokens: {
+        ...this.tokenTotals(),
+        byOwner: byTask,
+      },
+      tasks: {
+        total: allTasks.length,
+        active: allTasks.filter((t) => t.status === "active").length,
+        waiting: allTasks.filter((t) => t.status === "waiting").length,
+        pending: allTasks.filter((t) => t.status === "pending").length,
+        completed: allTasks.filter((t) => t.status === "completed").length,
+        failed: allTasks.filter((t) => t.status === "failed").length,
+        cancelled: allTasks.filter((t) => t.status === "cancelled").length,
+        blockedByDag,
+        subtasks: allTasks.filter((t) => !!t.parentTaskId).length,
+      },
+      mcp: {
+        configured: mcpStatus.length,
+        connected: mcpStatus.filter((s) => s.state === "connected").length,
+        tools: mcpStatus.reduce((sum, s) => sum + s.tools.length, 0),
+        servers: mcpStatus,
+      },
+      schedules: {
+        total: schedules.length,
+        enabled: schedules.filter((s) => s.enabled).length,
+      },
+      repositories: {
+        total: store.repositories.list().length,
+      },
+      retention: {
+        config: this.app.config.retention,
+        lastReport: this.app.retention.latestReport,
+      },
+      generatedAt: new Date().toISOString(),
     };
   }
 
@@ -393,11 +527,13 @@ export class ConsoleView {
           ? -1
           : 1,
     );
+    const routerSession = store.sessions.getByOwner("router");
     return {
       entries,
       routerActive:
-        store.runs.findActive("router") !== null ||
-        store.inbox.listPending("router").length > 0,
+        (routerSession
+          ? store.runs.findActive(routerSession.id) !== null
+          : false) || store.inbox.listPending("router").length > 0,
     };
   }
 

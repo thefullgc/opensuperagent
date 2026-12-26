@@ -60,6 +60,25 @@ export const ROUTER_CHAT_TOOLS: ChatTool[] = [
             description: "Worker definition id, e.g. coding",
           },
           objective: { type: "string" },
+          repoId: {
+            type: "string",
+            description:
+              "Optional registered repository id to checkout as an isolated git worktree",
+          },
+          branch: {
+            type: "string",
+            description: "Optional git branch name when repoId is specified",
+          },
+          dependsOn: {
+            type: "array",
+            items: { type: "string" },
+            description:
+              "Optional upstream taskIds that must complete before this Task starts (DAG dependency)",
+          },
+          parentTaskId: {
+            type: "string",
+            description: "Optional parent taskId when creating a subtask",
+          },
         },
         required: ["triggerIds", "definition", "objective"],
         additionalProperties: false,
@@ -151,6 +170,13 @@ export async function executeRouterTool(input: {
         triggerIds: args.triggerIds as string[],
         definition: String(args.definition),
         objective: String(args.objective),
+        repoId: typeof args.repoId === "string" ? args.repoId : undefined,
+        branch: typeof args.branch === "string" ? args.branch : undefined,
+        dependsOn: Array.isArray(args.dependsOn)
+          ? args.dependsOn.map(String)
+          : undefined,
+        parentTaskId:
+          typeof args.parentTaskId === "string" ? args.parentTaskId : undefined,
       });
     case "send_to_task":
       return tools.sendToTask({

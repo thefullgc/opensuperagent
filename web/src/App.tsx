@@ -86,6 +86,11 @@ const ProvidersPage = lazy(() =>
 const RouterPage = lazy(() =>
   import("./pages/RouterPage").then((module) => ({ default: module.RouterPage })),
 );
+const ExtensionsPage = lazy(() =>
+  import("./pages/ExtensionsPage").then((module) => ({
+    default: module.ExtensionsPage,
+  })),
+);
 const FlowCanvas = lazy(() =>
   import("./components/FlowCanvas").then((module) => ({
     default: module.FlowCanvas,
@@ -106,6 +111,7 @@ type Page =
   | "workers"
   | "skills"
   | "connections"
+  | "extensions"
   | "providers"
   | "system";
 const pages: {
@@ -154,6 +160,12 @@ const pages: {
     id: "connections",
     label: "nav.connections",
     icon: PlugsConnectedIcon,
+    group: "nav.groupCapabilities",
+  },
+  {
+    id: "extensions",
+    label: "nav.extensions",
+    icon: CommandIcon,
     group: "nav.groupCapabilities",
   },
   {
@@ -928,6 +940,19 @@ function Shell({ onAuthLost }: { onAuthLost: () => void }) {
                   onTask={(id) => setSelection({ kind: "task", id })}
                   onChanged={() => void refresh()}
                 />
+              )}
+              {page === "extensions" && (
+                <Suspense
+                  fallback={
+                    <div className="loading-state">{tr("shell.loading")}</div>
+                  }
+                >
+                  <ExtensionsPage
+                    data={data}
+                    notify={notify}
+                    onChanged={() => void refresh()}
+                  />
+                </Suspense>
               )}
               {page === "providers" && (
                 <Suspense

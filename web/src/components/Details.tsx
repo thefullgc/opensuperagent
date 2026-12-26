@@ -263,6 +263,81 @@ export function DetailPanel({
                       </small>
                     </div>
                   </div>
+                  {(task.parentTaskId ||
+                    task.repoId ||
+                    (flow.dependencies?.length ?? 0) > 0 ||
+                    (flow.subtasks?.length ?? 0) > 0) && (
+                    <div className="trace-step">
+                      <div className="trace-icon teal">
+                        <GitBranchIcon />
+                      </div>
+                      <div>
+                        <h3>{tr("details.dagSection")}</h3>
+                        {task.repoId && (
+                          <p>
+                            <code>{task.repoId}</code>{" "}
+                            {task.branch && <span className="tag">{task.branch}</span>}
+                          </p>
+                        )}
+                        {task.parentTaskId && (
+                          <p>
+                            {tr("details.dagParent")}:{" "}
+                            <button
+                              type="button"
+                              className="link-button"
+                              onClick={() =>
+                                onSelect({ kind: "task", id: task.parentTaskId! })
+                              }
+                            >
+                              <code>{shortId(task.parentTaskId)}</code>
+                            </button>
+                          </p>
+                        )}
+                        {!!flow.dependencies?.length && (
+                          <div className="tag-list" style={{ marginBottom: 6 }}>
+                            <small>{tr("details.dagDependsOn")}:</small>
+                            {flow.dependencies.map((dep) => (
+                              <button
+                                key={dep.dependsOnTaskId}
+                                type="button"
+                                className="tag"
+                                onClick={() =>
+                                  onSelect({
+                                    kind: "task",
+                                    id: dep.dependsOnTaskId,
+                                  })
+                                }
+                              >
+                                {shortId(dep.dependsOnTaskId)} ({dep.condition})
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                        {!!flow.subtasks?.length && (
+                          <div>
+                            <small>
+                              {tr("details.dagSubtasks")} ({flow.subtasks.length}):
+                            </small>
+                            <div className="tag-list" style={{ marginTop: 4 }}>
+                              {flow.subtasks.map((child) => (
+                                <button
+                                  key={child.id}
+                                  type="button"
+                                  className="tag"
+                                  onClick={() =>
+                                    onSelect({ kind: "task", id: child.id })
+                                  }
+                                >
+                                  {child.definition.id} · {shortId(child.id)} [
+                                  {child.status}]
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
                   {flow.runs.map((run, index) => (
                     <div className="trace-step" key={run.id}>
                       <div className="trace-icon teal">
@@ -280,6 +355,12 @@ export function DetailPanel({
                                 ? tr("status.active")
                                 : run.status}
                           </span>
+                          {(run.inputTokens || run.outputTokens) ? (
+                            <span className="tag">
+                              {(run.inputTokens ?? 0).toLocaleString()} in /{" "}
+                              {(run.outputTokens ?? 0).toLocaleString()} out
+                            </span>
+                          ) : null}
                         </h3>
                         <small>
                           {time(run.createdAt)} → {time(run.updatedAt)}

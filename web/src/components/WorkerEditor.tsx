@@ -32,6 +32,8 @@ type Draft = {
   tools: string[];
   skills: string[];
   allowShell: boolean;
+  mcpServers: string[];
+  canSpawnSubtasks: boolean;
 };
 
 function choiceOf(definition: WorkerDefinition | null): string {
@@ -49,6 +51,8 @@ function draftFrom(definition: WorkerDefinition | null): Draft {
     tools: [...(definition?.tools ?? ["_read", "_write", "_edit", "_skill"])],
     skills: [...(definition?.skills ?? [])],
     allowShell: definition?.cli?.allowShell ?? false,
+    mcpServers: [...(definition?.mcpServers ?? [])],
+    canSpawnSubtasks: definition?.canSpawnSubtasks ?? false,
   };
 }
 
@@ -125,6 +129,8 @@ export function WorkerEditor({
         skills: draft.skills,
         cli: { allowShell: draft.allowShell },
         modelSelection,
+        mcpServers: draft.mcpServers,
+        canSpawnSubtasks: draft.canSpawnSubtasks,
       });
       onOpenChange(false);
       onSaved();
@@ -303,6 +309,42 @@ export function WorkerEditor({
             </div>
             {!skillChoices.length && <p className="muted">{tr("workers.noSkills")}</p>}
           </fieldset>
+          <fieldset className="agent-checks">
+            <legend>{tr("workers.field.mcpServers")}</legend>
+            <div className="check-list">
+              {(settings?.mcpServers ?? []).map((server) => (
+                <label key={server.id} className="check-row">
+                  <input
+                    type="checkbox"
+                    checked={draft.mcpServers.includes(server.id)}
+                    onChange={(e) =>
+                      setDraft({
+                        ...draft,
+                        mcpServers: e.target.checked
+                          ? [...draft.mcpServers, server.id]
+                          : draft.mcpServers.filter((id) => id !== server.id),
+                      })
+                    }
+                  />
+                  <code>{server.id}</code>
+                  <small>{server.name}</small>
+                </label>
+              ))}
+            </div>
+            {!(settings?.mcpServers ?? []).length && (
+              <p className="muted">{tr("workers.noMcpServers")}</p>
+            )}
+          </fieldset>
+          <label className="check-row">
+            <input
+              type="checkbox"
+              checked={draft.canSpawnSubtasks}
+              onChange={(e) =>
+                setDraft({ ...draft, canSpawnSubtasks: e.target.checked })
+              }
+            />
+            <span>{tr("workers.field.canSpawnSubtasks")}</span>
+          </label>
           <div className="dialog-actions">
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
               {tr("shell.cancel")}

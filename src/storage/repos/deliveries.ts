@@ -11,6 +11,9 @@ interface DeliveryRow {
   content: string;
   status: string;
   external_message_id: string | null;
+  attempts: number;
+  next_retry_at: string | null;
+  last_error: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -24,6 +27,9 @@ function mapDelivery(r: DeliveryRow): Delivery {
     content: r.content,
     status: r.status as DeliveryStatus,
     externalMessageId: r.external_message_id,
+    attempts: r.attempts ?? 0,
+    nextRetryAt: r.next_retry_at ?? null,
+    lastError: r.last_error ?? null,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
   };
@@ -82,6 +88,9 @@ export class DeliveryRepo {
       content: input.content,
       status: "pending",
       externalMessageId: null,
+      attempts: 0,
+      nextRetryAt: null,
+      lastError: null,
       createdAt: now,
       updatedAt: now,
     };
@@ -98,12 +107,40 @@ export class DeliveryRepo {
     return Number(result.changes) > 0;
   }
 
-  markStatus(id: string, from: DeliveryStatus, to: DeliveryStatus): boolean {
+  markStatus(
+    id: string,
+    from: DeliveryStatus,
+    to: DeliveryStatus,
+    lastError?: string | null,
+  ): boolean {
+    const result =
+      lastError !== undefined
+        ? this.db
+            .prepare(
+              "UPDATE deliveries SET status = ?, last_error = ?, updated_at = ? WHERE id = ? AND status = ?",
+            )
+            .run(to, lastError, nowIso(), id, from)
+        : this.db
+            .prepare(
+              "UPDATE deliveries SET status = ?, updated_at = ? WHERE id = ? AND status = ?",
+            )
+            .run(to, nowIso(), id, from);
+    return Number(result.changes) > 0;
+  }
+
+  scheduleRetry(
+    id: string,
+    attempts: number,
+    nextRetryAt: string,
+    lastError: string,
+  ): boolean {
     const result = this.db
       .prepare(
-        "UPDATE deliveries SET status = ?, updated_at = ? WHERE id = ? AND status = ?",
+        `UPDATE deliveries
+         SET status = 'pending', attempts = ?, next_retry_at = ?, last_error = ?, updated_at = ?
+         WHERE id = ? AND status = 'sending'`,
       )
-      .run(to, nowIso(), id, from);
+      .run(attempts, nextRetryAt, lastError, nowIso(), id);
     return Number(result.changes) > 0;
   }
 
@@ -114,6 +151,19 @@ export class DeliveryRepo {
           "SELECT * FROM deliveries WHERE status = 'pending' ORDER BY created_at",
         )
         .all(),
+    ).map(mapDelivery);
+  }
+
+  listDuePending(now = nowIso()): Delivery[] {
+    return rows<DeliveryRow>(
+      this.db
+        .prepare(
+          `SELECT * FROM deliveries
+           WHERE status = 'pending'
+             AND (next_retry_at IS NULL OR next_retry_at <= ?)
+           ORDER BY created_at`,
+        )
+        .all(now),
     ).map(mapDelivery);
   }
 

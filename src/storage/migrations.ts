@@ -307,4 +307,66 @@ WHERE owner_task_id IS NULL
       last_id INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (api_url, repo)
     );`,
   },
+  {
+    version: 8,
+    name: "008_telegram_poll_cursors",
+    sql: `CREATE TABLE IF NOT EXISTS telegram_poll_cursors (
+      instance_id TEXT PRIMARY KEY,
+      next_offset INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL
+    );`,
+  },
+  {
+    version: 9,
+    name: "009_dag_repos_schedules_delivery_retry",
+    sql: `
+ALTER TABLE tasks ADD COLUMN parent_task_id TEXT REFERENCES tasks(id);
+ALTER TABLE tasks ADD COLUMN repo_id TEXT;
+ALTER TABLE tasks ADD COLUMN metadata TEXT;
+
+CREATE INDEX IF NOT EXISTS tasks_parent
+  ON tasks(parent_task_id);
+
+CREATE TABLE IF NOT EXISTS task_dependencies (
+  task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  depends_on_task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  condition TEXT NOT NULL DEFAULT 'completed',
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (task_id, depends_on_task_id),
+  CHECK (task_id != depends_on_task_id)
+);
+
+CREATE INDEX IF NOT EXISTS task_deps_upstream
+  ON task_dependencies(depends_on_task_id);
+
+ALTER TABLE deliveries ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE deliveries ADD COLUMN next_retry_at TEXT;
+ALTER TABLE deliveries ADD COLUMN last_error TEXT;
+
+CREATE TABLE IF NOT EXISTS schedules (
+  id TEXT PRIMARY KEY,
+  cron TEXT NOT NULL,
+  objective TEXT NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  definition TEXT,
+  repo_id TEXT,
+  last_fired_at TEXT,
+  source TEXT NOT NULL DEFAULT 'db',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS repositories (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  url TEXT NOT NULL,
+  default_branch TEXT NOT NULL DEFAULT 'main',
+  auth_mode TEXT NOT NULL DEFAULT 'none',
+  secret_ref TEXT,
+  cache_path TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+`,
+  },
 ];

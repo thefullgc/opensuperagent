@@ -1,4 +1,5 @@
 import type { SettingsStore } from "../../settings/store.js";
+import type { Store } from "../../storage/index.js";
 import type { Delivery } from "../../types.js";
 import { fetchJson, HttpError } from "../http.js";
 import type { DeliveryChannel } from "../../delivery/index.js";
@@ -10,17 +11,40 @@ import type { DeliveryChannel } from "../../delivery/index.js";
 export class TelegramAdapter implements DeliveryChannel {
   readonly name = "telegram";
 
-  constructor(private readonly settings: SettingsStore) {}
+  constructor(
+    private readonly settings: SettingsStore,
+    private readonly store?: Store,
+  ) {}
 
   isEnabled() {
     return this.settings.channels.some((c) => c.type === "telegram" && c.enabled);
   }
 
-  private instanceFor(chatId: string) {
+  private instanceFor(chatId: string, threadId: string) {
     const enabled = this.settings.channels.filter(
       (c) => c.type === "telegram" && c.enabled,
     );
     if (!enabled.length) return null;
+    if (this.store) {
+      const route = this.store.db
+        .prepare(
+          "SELECT target FROM channel_routes WHERE channel = 'telegram' AND thread_id = ?",
+        )
+        .get(threadId) as { target?: string } | undefined;
+      if (route?.target) {
+        try {
+          const { instanceId } = JSON.parse(route.target) as {
+            instanceId?: string;
+          };
+          const pinned = instanceId
+            ? enabled.find((c) => c.id === instanceId)
+            : undefined;
+          if (pinned) return pinned;
+        } catch {
+          /* fall back to allowlist matching */
+        }
+      }
+    }
     const byAllowlist = enabled.find((c) => {
       const chats = ((c.config as { chats?: string[] }).chats ?? []) as string[];
       return chats.length > 0 && chats.includes(chatId);
@@ -31,7 +55,7 @@ export class TelegramAdapter implements DeliveryChannel {
   async send(delivery: Delivery): Promise<{ externalMessageId: string }> {
     const match = /^telegram:(-?\d+)$/.exec(delivery.target);
     if (!match) throw new HttpError(400, `Invalid telegram target: ${delivery.target}`);
-    const instance = this.instanceFor(match[1]!);
+    const instance = this.instanceFor(match[1]!, delivery.target);
     if (!instance) throw new HttpError(503, "No enabled telegram channel");
     const config = instance.config as { token: string; chats?: string[] };
     if ((config.chats?.length ?? 0) > 0 && !config.chats!.includes(match[1]!))
