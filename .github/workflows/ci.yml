@@ -22,13 +22,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-latest
-            node: "22.19.0"
-          - os: ubuntu-latest
-            node: "24"
+        # Run macOS on PRs and main. Avoid queuing a duplicate Mac for release tags.
+        os: ${{ fromJSON(github.ref_type == 'tag' && '["ubuntu-latest"]' || '["ubuntu-latest","macos-latest"]') }}
+        node: ["22.19.0", "24"]
+        exclude:
           - os: macos-latest
-            node: "24"
+            node: "22.19.0"
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -113,3 +112,74 @@ jobs:
         run: |
           set -euo pipefail
           bash scripts/ci-bwrap-setup.sh --exec -- bash -c 'npm test && OPENSUPERAGENT_BWRAP_INTEGRATION=1 npx tsx --test test/bwrap-integration.test.ts'
+
+  docker:
+    name: Docker / ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Check stable release tag
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        run: |
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test "$GITHUB_REF_NAME" = "v$(node -p "require('./package.json').version")"
+      - name: Build and smoke test
+        run: |
+          docker compose config -q
+          docker build -t osa:test --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" .
+          scripts/verify-docker.sh osa:test
+      - name: Stage tested image on GHCR
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          ref="ghcr.io/${GITHUB_REPOSITORY,,}:$GITHUB_RUN_ID-${{ matrix.arch }}"
+          docker tag osa:test "$ref"
+          docker push "$ref"
+
+  publish:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [verify, bwrap, docker]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - name: Publish multi-platform image and GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          version="${GITHUB_REF_NAME#v}"
+          docker buildx imagetools create -t "$image:$version" -t "$image:latest" \
+            "$image:$GITHUB_RUN_ID-amd64" "$image:$GITHUB_RUN_ID-arm64"
+          gh release view "$GITHUB_REF_NAME" >/dev/null || \
+            gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes \
+              --notes "Docker: \`docker pull $image:$version\`"
+
+  # Releases created with GITHUB_TOKEN do not trigger release: published.
+  npm:
+    needs: publish
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/release.yml
+    secrets:
+      NPM_TOKEN: ${{ secrets.NPM_TOKEN }}

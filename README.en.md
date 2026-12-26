@@ -10,7 +10,34 @@ The project is still in its early stages. Join in to explore and improve it.
 
 ## Quick start
 
-Requires **Node.js >= 22.19.0** and access to a model API.
+Start the service with Docker or npm. Agents need access to a model API.
+
+### Docker deployment
+
+Docker includes the Node.js runtime. Choose one of the following methods.
+
+**Build from source** (requires Docker Compose)
+
+```sh
+git clone https://github.com/thefullgc/opensuperagent.git
+cd opensuperagent
+docker compose up -d --build
+```
+
+Compose binds to `127.0.0.1:7420` on the host by default. Set `OPENSUPERAGENT_HOST_IP` and `OPENSUPERAGENT_HOST_PORT` in the repository root’s `.env` file to override it. Create the owner account locally and configure an HTTPS reverse proxy before exposing the service.
+
+**Run the prebuilt image** (requires access to the GHCR image)
+
+```sh
+docker run -d --name opensuperagent -p 127.0.0.1:7420:7420 \
+  -v osa_data:/data ghcr.io/thefullgc/opensuperagent:latest
+```
+
+Once the service starts, check it with `curl -fsS http://127.0.0.1:7420/health`. Both methods mount a volume at `/data` and use separate volumes by default. If mounting a custom config at `/app/config.yaml`, keep `console.listen: 0.0.0.0:7420`.
+
+### Install with npm
+
+Requires **Node.js >= 22.19.0**.
 
 ```sh
 npm install -g opensuperagent
@@ -18,7 +45,11 @@ opensuperagent init
 opensuperagent serve
 ```
 
-Open [http://127.0.0.1:7420](http://127.0.0.1:7420) and follow the first-run wizard to create the owner account and connect a model provider (every step except the account can be skipped). For headless installs set `OPENSUPERAGENT_SETUP_SKIP=1`; reset a forgotten password with `opensuperagent passwd`.
+### First-run setup
+
+Open [http://127.0.0.1:7420](http://127.0.0.1:7420) and create the owner account locally before exposing the service. Follow the wizard to connect a model provider and messaging channels. Every step after account creation is optional.
+
+For headless installs, set `OPENSUPERAGENT_SETUP_SKIP=1` to skip the wizard. To reset a forgotten password, run `opensuperagent passwd` for npm or `docker exec -it opensuperagent node dist/cli.js passwd` for Docker.
 
 ## Operate a shared bot
 

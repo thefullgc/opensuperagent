@@ -4,6 +4,10 @@ on:
   release:
     types: [published]
   workflow_dispatch:
+  workflow_call:
+    secrets:
+      NPM_TOKEN:
+        required: false
 
 permissions:
   contents: read

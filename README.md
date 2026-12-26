@@ -12,7 +12,34 @@
 
 ## 快速开始
 
-需要 **Node.js >= 22.19.0** 和可用的模型 API。
+选择 Docker 或 npm 启动服务。使用智能体需要接入模型 API。
+
+### Docker 部署
+
+只需安装 Docker，无需在宿主机安装 Node.js。以下两种方式任选一种。
+
+**从源码构建**（需要 Docker Compose）
+
+```sh
+git clone https://github.com/thefullgc/opensuperagent.git
+cd opensuperagent
+docker compose up -d --build
+```
+
+Compose 默认绑定宿主机的 `127.0.0.1:7420`。可在仓库根目录的 `.env` 中设置 `OPENSUPERAGENT_HOST_IP` 和 `OPENSUPERAGENT_HOST_PORT`。对外开放前，请先在本机创建管理员账户，并配置 HTTPS 反向代理。
+
+**使用预构建镜像**（需 GHCR 镜像可用）
+
+```sh
+docker run -d --name opensuperagent -p 127.0.0.1:7420:7420 \
+  -v osa_data:/data ghcr.io/thefullgc/opensuperagent:latest
+```
+
+服务启动后，用 `curl -fsS http://127.0.0.1:7420/health` 检查状态。两种方式都将数据保存在挂载到 `/data` 的卷中，默认使用不同的卷。自定义配置可挂载至 `/app/config.yaml`，请保留 `console.listen: 0.0.0.0:7420`。
+
+### npm 安装
+
+需要 **Node.js >= 22.19.0**。
 
 ```sh
 npm install -g opensuperagent
@@ -20,7 +47,11 @@ opensuperagent init
 opensuperagent serve
 ```
 
-打开 [http://127.0.0.1:7420](http://127.0.0.1:7420)，按初始化向导创建账户、接入模型和消息渠道即可（除账户外每步都可跳过）。Headless 部署用 `OPENSUPERAGENT_SETUP_SKIP=1` 跳过向导；忘记密码用 `opensuperagent passwd` 重置。
+### 首次设置
+
+打开 [http://127.0.0.1:7420](http://127.0.0.1:7420)，在本机创建管理员账户后再开放外部访问。按向导接入模型和消息渠道，除创建账户外的步骤均可跳过。
+
+无界面部署可设置 `OPENSUPERAGENT_SETUP_SKIP=1` 跳过向导。忘记密码时，npm 用户运行 `opensuperagent passwd`，Docker 用户运行 `docker exec -it opensuperagent node dist/cli.js passwd`。
 
 ## 管理团队智能体
 

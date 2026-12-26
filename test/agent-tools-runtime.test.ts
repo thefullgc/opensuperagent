@@ -24,10 +24,10 @@ it("exposes only Pizza's native CLI schema for all snapshotted Agent command lis
       assert.equal(schema.properties.timeout.type, "integer");
       assert.match(JSON.stringify(h.requests.at(-1)), /stopped after 10 minutes/);
       if (definition.cli?.allowShell) {
-        assert.match(sent[0].function.description, /10 minutes/);
+        assert.match(sent[0].function.description, /default timeout 10m\b/);
         assert.match(sent[0].function.description, /0 to disable/);
       } else {
-        assert.doesNotMatch(sent[0].function.description, /10 minutes/);
+        assert.doesNotMatch(sent[0].function.description, /default timeout 10m\b/);
       }
       await h.app.sessions.closeAll();
     }
