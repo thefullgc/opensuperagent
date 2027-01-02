@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
-import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import type { LlmConfig } from "../llm/types.js";
 import { providerRoot } from "../llm/endpoint.js";
@@ -86,6 +86,93 @@ export const McpServerSchema = z.object({
   createdAt: z.string().default(""),
 });
 export type McpServerConfig = z.infer<typeof McpServerSchema>;
+const FORBIDDEN_VAULT_HEADERS = new Set([
+  "host",
+  "content-length",
+  "transfer-encoding",
+  "connection",
+  "proxy-authorization",
+  "proxy-connection",
+  "upgrade",
+]);
+
+export const VaultCredentialSchema = z.object({
+  id: z.string().regex(/^[a-zA-Z0-9_-]{1,60}$/),
+  name: z.string().trim().min(1).max(100),
+  /**
+   * - env_proxy: injects opaque placeholder env var; Egress Proxy substitutes real value ONLY on allowDomains.
+   * - env_direct: injects secret directly as env var inside isolated sandbox.
+   * - secret_file: mounts secret read-only at /run/secrets/<fileName> (0400).
+   */
+  kind: z.enum(["env_proxy", "env_direct", "secret_file"]).default("env_proxy"),
+  envVar: z
+    .string()
+    .trim()
+    .regex(/^[A-Z_][A-Z0-9_]{0,127}$/, "Use UPPER_SNAKE_CASE for environment variables")
+    .optional(),
+  fileName: z
+    .string()
+    .trim()
+    .regex(/^[a-zA-Z0-9._-]{1,120}$/, "Use a safe filename without path separators")
+    .refine(
+      (v) => v !== "." && v !== ".." && !v.includes(".."),
+      "Filename must not be '.' or '..'",
+    )
+    .optional(),
+  allowDomains: z
+    .array(
+      z
+        .string()
+        .trim()
+        .min(1)
+        .max(255)
+        .refine(
+          (v) =>
+            v !== "*" &&
+            !/[:/@\s]/.test(v) &&
+            /^(\*\.)?[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/i.test(
+              v,
+            ),
+          "Allowed domain must be a valid hostname or *.domain pattern (wildcard '*' is forbidden)",
+        ),
+    )
+    .max(100)
+    .default([]),
+  /** Optional header name for reverse-proxy substitution (defaults to Authorization: Bearer). */
+  headerName: z
+    .string()
+    .trim()
+    .regex(/^[A-Za-z0-9-]{1,100}$/, "Invalid HTTP header name")
+    .refine(
+      (v) => !FORBIDDEN_VAULT_HEADERS.has(v.toLowerCase()),
+      "Header name is reserved and cannot be used for vault injection",
+    )
+    .optional(),
+  value: z.string().max(65_536).default(""),
+});
+export type VaultCredential = z.infer<typeof VaultCredentialSchema>;
+
+export const VaultSchema = z.object({
+  id: z.string().regex(/^[a-zA-Z0-9_-]{1,60}$/),
+  name: z.string().trim().min(1).max(100),
+  description: z.string().trim().max(500).default(""),
+  scope: z.enum(["global", "project", "agent", "channel"]).default("project"),
+  credentials: z.array(VaultCredentialSchema).max(100).default([]),
+  createdAt: z.string().default(""),
+  updatedAt: z.string().default(""),
+});
+export type VaultConfig = z.infer<typeof VaultSchema>;
+
+export const WorkerTokenSchema = z.object({
+  id: z.string().min(1).max(60),
+  name: z.string().trim().min(1).max(100),
+  tokenHash: z.string().min(1),
+  tokenPrefix: z.string().min(1),
+  labels: z.record(z.string(), z.string()).default({}),
+  createdAt: z.string(),
+});
+export type WorkerTokenRecord = z.infer<typeof WorkerTokenSchema>;
+
 const selection = z.object({
   providerId: z.string(),
   model: z.string().trim().min(1).max(200),
@@ -97,6 +184,7 @@ export const RoutingSchema = z.preprocess((input) => {
 }, z.object({
   router: selection.nullable(),
   agent: selection.nullable(),
+  fallback: z.array(selection).max(5).default([]),
   profiles: z.record(z.string(), selection).default({}).transform((profiles) => {
     for (const name of Object.keys(profiles)) {
       const key = agentProfile(name);
@@ -201,10 +289,12 @@ const Schema = z.object({
   version: z.literal(1).default(1),
   revision: z.number().int().default(0),
   providers: z.array(ProviderSchema).default([]),
-  routing: RoutingSchema.default({ router: null, agent: null, profiles: {} }),
+  routing: RoutingSchema.default({ router: null, agent: null, fallback: [], profiles: {} }),
   adapters: AdaptersSchema.prefault({}),
   channels: z.array(ChannelInstanceSchema).default([]),
   mcpServers: z.array(McpServerSchema).default([]),
+  vaults: z.array(VaultSchema).default([]),
+  workerTokens: z.array(WorkerTokenSchema).default([]),
   repoSecrets: z.record(z.string(), z.string()).default({}),
   owner: OwnerSchema.nullable().default(null),
   sessions: z.array(SessionSchema).default([]),
@@ -253,6 +343,7 @@ export class SettingsStore {
       next.routing = {
         router: { providerId: provider.id, model: legacy.routerModel },
         agent: { providerId: provider.id, model: legacy.agentModel },
+        fallback: [],
         profiles: {},
       };
       this.commit(next);
@@ -393,6 +484,158 @@ export class SettingsStore {
     this.commit(next);
   }
 
+  // --- Vaults (decoupled credential containers) ---
+
+  get vaults(): VaultConfig[] {
+    return structuredClone(this.state.vaults);
+  }
+
+  vault(id: string): VaultConfig | null {
+    return structuredClone(
+      this.state.vaults.find((v) => v.id === id) ?? null,
+    );
+  }
+
+  saveVault(input: unknown): VaultConfig {
+    const parsed = VaultSchema.parse(input);
+    const next = structuredClone(this.state);
+    const index = next.vaults.findIndex((v) => v.id === parsed.id);
+    const existing = index >= 0 ? next.vaults[index]! : null;
+    const now = new Date().toISOString();
+    const seenCredIds = new Set<string>();
+    const credentials: VaultCredential[] = parsed.credentials.map((cred) => {
+      if (seenCredIds.has(cred.id)) {
+        throw new SettingsError(`Duplicate credential id: ${cred.id}`);
+      }
+      seenCredIds.add(cred.id);
+      if (cred.kind === "secret_file" && !cred.fileName) {
+        throw new SettingsError(`Credential ${cred.id}: secret_file requires fileName`);
+      }
+      if ((cred.kind === "env_proxy" || cred.kind === "env_direct") && !cred.envVar) {
+        throw new SettingsError(`Credential ${cred.id}: ${cred.kind} requires envVar`);
+      }
+      if (cred.kind === "env_proxy" && cred.allowDomains.length === 0) {
+        throw new SettingsError(
+          `Credential ${cred.id}: env_proxy requires at least one allowed domain`,
+        );
+      }
+      const prev = existing?.credentials.find((c) => c.id === cred.id);
+      // Do not carry a secret across credential kind changes (e.g., env_proxy -> env_direct/secret_file downgrade)
+      // or across expanded/altered domain allowlists.
+      const kindChanged = Boolean(prev && prev.kind !== cred.kind);
+      const domainsChanged =
+        prev &&
+        cred.kind === "env_proxy" &&
+        JSON.stringify([...prev.allowDomains].sort()) !==
+          JSON.stringify([...cred.allowDomains].sort());
+      if ((kindChanged || domainsChanged) && !cred.value && prev?.value) {
+        throw new SettingsError(
+          `Credential ${cred.id}: re-enter secret value after changing ${kindChanged ? "injection mode" : "allowed domains"}`,
+        );
+      }
+      const value = cred.value === "" && prev?.value ? prev.value : cred.value;
+      if (!value) {
+        throw new SettingsError(`Credential ${cred.id}: secret value is required`);
+      }
+      return {
+        ...cred,
+        allowDomains: [...new Set(cred.allowDomains.map((d) => d.toLowerCase()))],
+        value,
+      };
+    });
+    const record: VaultConfig = {
+      ...parsed,
+      credentials,
+      createdAt: existing?.createdAt || now,
+      updatedAt: now,
+    };
+    if (index >= 0) next.vaults[index] = record;
+    else next.vaults.push(record);
+    this.commit(next);
+    return structuredClone(record);
+  }
+
+  deleteVault(id: string): void {
+    const next = structuredClone(this.state);
+    const before = next.vaults.length;
+    next.vaults = next.vaults.filter((v) => v.id !== id);
+    if (next.vaults.length === before)
+      throw new SettingsError("Vault not found", 404);
+    this.commit(next);
+  }
+
+  resolveVaultCredentials(vaultIds: readonly string[]): (VaultCredential & { vaultId: string })[] {
+    const out: (VaultCredential & { vaultId: string })[] = [];
+    for (const id of vaultIds) {
+      const v = this.state.vaults.find((item) => item.id === id);
+      if (!v) continue;
+      for (const cred of v.credentials) {
+        if (!cred.value) continue;
+        out.push({ ...structuredClone(cred), vaultId: v.id });
+      }
+    }
+    return out;
+  }
+
+  // --- Remote Runtime Worker Join Tokens ---
+
+  createWorkerToken(name: string, labels: Record<string, string> = {}): {
+    record: Omit<WorkerTokenRecord, "tokenHash">;
+    token: string;
+  } {
+    const trimmed = name.trim();
+    if (!trimmed) throw new SettingsError("Worker token name is required");
+    const raw = `osaw_${randomBytes(24).toString("hex")}`;
+    const tokenHash = createHash("sha256").update(raw).digest("hex");
+    const record: WorkerTokenRecord = {
+      id: `wtk_${randomBytes(6).toString("hex")}`,
+      name: trimmed,
+      tokenHash,
+      tokenPrefix: raw.slice(0, 12),
+      labels,
+      createdAt: new Date().toISOString(),
+    };
+    const next = structuredClone(this.state);
+    next.workerTokens.push(record);
+    this.commit(next);
+    const { tokenHash: _omit, ...pub } = record;
+    void _omit;
+    return { record: pub, token: raw };
+  }
+
+  listWorkerTokens(): Omit<WorkerTokenRecord, "tokenHash">[] {
+    return this.state.workerTokens.map(({ tokenHash: _omit, ...pub }) => {
+      void _omit;
+      return structuredClone(pub);
+    });
+  }
+
+  verifyWorkerToken(rawToken: string): Omit<WorkerTokenRecord, "tokenHash"> | null {
+    if (!rawToken) return null;
+    const candidate = createHash("sha256").update(rawToken).digest();
+    for (const entry of this.state.workerTokens) {
+      const expected = Buffer.from(entry.tokenHash, "hex");
+      if (
+        candidate.length === expected.length &&
+        timingSafeEqual(candidate, expected)
+      ) {
+        const { tokenHash: _omit, ...pub } = entry;
+        void _omit;
+        return structuredClone(pub);
+      }
+    }
+    return null;
+  }
+
+  revokeWorkerToken(id: string): void {
+    const next = structuredClone(this.state);
+    const before = next.workerTokens.length;
+    next.workerTokens = next.workerTokens.filter((t) => t.id !== id);
+    if (next.workerTokens.length === before)
+      throw new SettingsError("Worker token not found", 404);
+    this.commit(next);
+  }
+
   setRepoSecret(repoId: string, secret: string): void {
     const next = structuredClone(this.state);
     if (secret) next.repoSecrets[repoId] = secret;
@@ -465,6 +708,25 @@ export class SettingsStore {
         allowedTools: [...s.allowedTools],
         createdAt: s.createdAt,
       })),
+      vaults: this.state.vaults.map((v) => ({
+        id: v.id,
+        name: v.name,
+        description: v.description,
+        scope: v.scope,
+        credentials: v.credentials.map((c) => ({
+          id: c.id,
+          name: c.name,
+          kind: c.kind,
+          envVar: c.envVar,
+          fileName: c.fileName,
+          allowDomains: [...c.allowDomains],
+          headerName: c.headerName,
+          configured: Boolean(c.value),
+        })),
+        createdAt: v.createdAt,
+        updatedAt: v.updatedAt,
+      })),
+      workerTokens: this.listWorkerTokens(),
       owner: this.owner,
       setup: {
         completed: this.setupCompleted,
@@ -629,6 +891,18 @@ export class SettingsStore {
     return this.modelConfig(this.provider(route.providerId), route.model);
   }
 
+  resolveFallbacks(): LlmConfig[] {
+    const out: LlmConfig[] = [];
+    for (const ref of this.state.routing.fallback ?? []) {
+      try {
+        out.push(this.resolveSelection(ref));
+      } catch {
+        /* skip misconfigured fallback */
+      }
+    }
+    return out;
+  }
+
   private modelConfig(provider: Provider, model: string): LlmConfig {
     const meta = provider.modelConfigs?.[model];
     return {
@@ -771,6 +1045,7 @@ export class SettingsStore {
         ...Object.values(s.env),
         ...Object.values(s.headers),
       ]),
+      ...this.state.vaults.flatMap((v) => v.credentials.map((c) => c.value)),
       ...Object.entries(secretFields).flatMap(([name, keys]) =>
         keys.map(
           (key) =>

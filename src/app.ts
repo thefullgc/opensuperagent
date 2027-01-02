@@ -42,6 +42,7 @@ import {
   type RuntimeHooks,
 } from "./runtime/hooks.js";
 import { RetentionService } from "./runtime/retention.js";
+import { RuntimeManager } from "./runtime/manager.js";
 import type { IngressInput } from "./types.js";
 import type { LlmConfig } from "./llm/types.js";
 import type { IngressResult } from "./ingress/index.js";
@@ -88,6 +89,7 @@ export class App {
   readonly hooks: RuntimeHooks;
   readonly mcp: McpManager;
   readonly retention: RetentionService;
+  readonly runtime: RuntimeManager;
   private readonly backend: ExecutionBackend;
   private readonly hasTestFacade: boolean;
   get engineMode(): "pizza" {
@@ -254,14 +256,22 @@ export class App {
       this.workspaces,
       this.events,
     );
+    this.runtime = new RuntimeManager(
+      this.store,
+      this.paths,
+      this.settings,
+      this.events,
+    );
+    const runtimeShell = this.runtime.wrapShellExecutor(this.backend.shell());
     this.runner = new CommandRunner(
       this.store,
       this.paths,
       config,
-      this.backend.shell(),
+      runtimeShell,
     );
 
     const onTaskSettled = (id: string) => {
+      void this.runtime.onTaskSettled(id).catch(() => {});
       if (notifyParent(this.store, this.events, id)) this.requestPump();
     };
     this.routerTools = new RouterTools(
@@ -313,6 +323,8 @@ export class App {
       mcp: this.mcp,
       hooks: this.hooks,
       onWake: () => this.requestPump(),
+      shellOverride: runtimeShell,
+      runtime: this.runtime,
     };
     // Shell runner keeps every Pizza facade in this process. Session runner
     // moves Agent facades into bwrap; Router and Watchdog stay in-process.
@@ -343,6 +355,7 @@ export class App {
       this.paths,
       (message) => this.settings.redact(message),
       () => this.mcp.labels(),
+      this.runtime,
     );
     this.watchdogLoop = new WatchdogLoop(
       this.store,
@@ -426,6 +439,7 @@ export class App {
 
     this.supervisor.start();
     this.retention.start();
+    await this.runtime.start();
     this.mcp.reconcile();
     this.githubPolling.reconcile();
     this.feishuConnection.reconcile();
@@ -465,6 +479,7 @@ export class App {
     await this.sessions.closeAll();
     await this.mcp.close();
     await Promise.allSettled([...this.pendingPumps]);
+    await this.runtime.close();
     await this.backend.close();
     this.lock.release();
     this.store.close();
@@ -607,6 +622,7 @@ export class App {
         task.definition.skills,
         readProjectContext(task.workspacePath),
         agentCapabilities(this.store, task.definition, this.mcp.labels()),
+        this.runtime.runtimePromptForTask(task),
       ),
       selection: task.definition.modelSelection ?? null,
     };

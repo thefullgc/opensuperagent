@@ -2,6 +2,7 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
 import { loadConfig, discoverConfigPath, defaultConfigDir } from "./config.js";
 import { BackendSelectionError } from "./execution/backend/index.js";
 import { DataPaths } from "./paths.js";
@@ -11,6 +12,7 @@ import { InstanceLock } from "./instance-lock.js";
 import { importDefinitionFile, importSkillDir } from "./catalog/index.js";
 import { ensureDataDirs, App } from "./app.js";
 import { ApiServer } from "./api/index.js";
+import { RemoteWorkerNode } from "./runtime/remote-worker.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(__dirname, "..");
@@ -39,6 +41,9 @@ async function main(): Promise<void> {
     case "serve":
       await cmdServe(args);
       break;
+    case "worker":
+      await cmdWorker(args);
+      break;
     case "def":
       await cmdDef(args);
       break;
@@ -63,6 +68,8 @@ Commands:
   init [--config path]     Create data dirs and migrate schema
   passwd [--config path]   Reset the owner account password
   serve [--config path]    Start main process (API + loops)
+  worker --server URL --token TOK [--name N] [--labels k=v,...]
+                           Connect a remote HA runtime worker node
   def import <file.json>   Import an agent definition
   def export <id>          Print definition JSON
   skill import <dir>       Import a skill directory (SKILL.md)
@@ -162,6 +169,86 @@ async function cmdServe(args: string[]): Promise<void> {
 
   await app.start();
   await api.start();
+}
+
+async function cmdWorker(args: string[]): Promise<void> {
+  const usage =
+    "Usage: opensuperagent worker --server https://host:7420 --token osaw_... [--name node-1] [--labels zone=vpc,gpu=true] [--capacity 4] [--data-dir /path]";
+  const { values } = parseArgs({
+    args,
+    strict: true,
+    allowPositionals: false,
+    options: {
+      server: { type: "string" },
+      token: { type: "string" },
+      name: { type: "string" },
+      labels: { type: "string" },
+      capacity: { type: "string" },
+      "data-dir": { type: "string" },
+      help: { type: "boolean", short: "h" },
+    },
+  });
+  if (values.help) {
+    console.log(usage);
+    return;
+  }
+  const serverUrl = (values.server ?? process.env.OPENSUPERAGENT_SERVER)?.trim();
+  const token = (values.token ?? process.env.OPENSUPERAGENT_WORKER_TOKEN)?.trim();
+  if (!serverUrl || !token) {
+    throw new Error(usage);
+  }
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(serverUrl);
+  } catch {
+    throw new Error(`Invalid --server URL: ${serverUrl}`);
+  }
+  if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
+    throw new Error(`--server must use http:// or https://: ${serverUrl}`);
+  }
+
+  const labels: Record<string, string> = {};
+  if (values.labels !== undefined && values.labels.trim()) {
+    for (const rawPair of values.labels.split(",")) {
+      const pair = rawPair.trim();
+      if (!pair) continue;
+      const eq = pair.indexOf("=");
+      const k = eq > 0 ? pair.slice(0, eq).trim() : "";
+      const v = eq > 0 ? pair.slice(eq + 1).trim() : "";
+      if (!k || !v) {
+        throw new Error(`Invalid --labels entry '${pair}' (expected key=value)`);
+      }
+      labels[k] = v;
+    }
+  }
+
+  let capacity = 4;
+  if (values.capacity !== undefined) {
+    const parsedCap = Number(values.capacity);
+    if (!Number.isInteger(parsedCap) || parsedCap < 1 || parsedCap > 128) {
+      throw new Error(`--capacity must be an integer between 1 and 128 (got '${values.capacity}')`);
+    }
+    capacity = parsedCap;
+  }
+
+  const worker = new RemoteWorkerNode({
+    serverUrl: parsedUrl.toString(),
+    token,
+    name: values.name?.trim() || undefined,
+    labels,
+    capacity,
+    dataDir: values["data-dir"]?.trim() || undefined,
+  });
+  let shuttingDown = false;
+  const shutdown = async () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    await worker.stop();
+    process.exit(0);
+  };
+  process.on("SIGINT", () => void shutdown());
+  process.on("SIGTERM", () => void shutdown());
+  await worker.start();
 }
 
 async function cmdDef(args: string[]): Promise<void> {

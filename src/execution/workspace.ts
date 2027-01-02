@@ -5,6 +5,17 @@ import { join } from "node:path";
 import type { DataPaths } from "../paths.js";
 import type { RepositoryRecord } from "../types.js";
 
+const SAFE_HOST_GIT_ARGS = [
+  "-c",
+  "core.hooksPath=/dev/null",
+  "-c",
+  "core.fsmonitor=false",
+  "-c",
+  "diff.external=",
+  "-c",
+  "core.pager=cat",
+];
+
 export interface GitAuthOptions {
   /** PAT / token for HTTPS auth (passed transiently via http.extraHeader, never persisted in .git/config). */
   token?: string;
@@ -58,18 +69,33 @@ export class WorkspaceManager {
           [...gitArgs, "clone", "--bare", repo.url, cachePath],
           { stdio: "pipe", env },
         );
-      } else {
+      }
+      execFileSync(
+        "git",
+        [
+          ...gitArgs,
+          "fetch",
+          "--prune",
+          "origin",
+          "+refs/heads/*:refs/remotes/origin/*",
+        ],
+        { cwd: cachePath, stdio: "pipe", env },
+      );
+      // Best-effort fetch of GitHub-style pull request refs (refs/pull/*/head)
+      // so PR review sandboxes can diff `origin/<base>...origin/pr/<N>` locally.
+      try {
         execFileSync(
           "git",
           [
             ...gitArgs,
             "fetch",
-            "--prune",
             "origin",
-            "+refs/heads/*:refs/remotes/origin/*",
+            "+refs/pull/*/head:refs/remotes/origin/pr/*",
           ],
           { cwd: cachePath, stdio: "pipe", env },
         );
+      } catch {
+        /* non-GitHub remotes or repos without PR refs simply skip */
       }
       return cachePath;
     } finally {
@@ -104,14 +130,14 @@ export class WorkspaceManager {
       `refs/heads/${input.branch}`,
     );
     const args = branchExists
-      ? ["worktree", "add", worktreePath, input.branch]
-      : ["worktree", "add", "-b", input.branch, worktreePath, base];
+      ? [...SAFE_HOST_GIT_ARGS, "worktree", "add", worktreePath, input.branch]
+      : [...SAFE_HOST_GIT_ARGS, "worktree", "add", "-b", input.branch, worktreePath, base];
     execFileSync("git", args, { cwd: input.repoCachePath, stdio: "pipe" });
     return { workspacePath: worktreePath, branch: input.branch };
   }
 
   async changes(cwd: string, base: string) {
-    const git = async (...args: string[]) => (await promisify(execFile)("git", args, {
+    const git = async (...args: string[]) => (await promisify(execFile)("git", [...SAFE_HOST_GIT_ARGS, ...args], {
       cwd, timeout: 5000, maxBuffer: 1024 * 1024, encoding: "utf8",
     })).stdout;
     const status = await git("status", "--short", "--untracked-files=normal");
@@ -123,11 +149,11 @@ export class WorkspaceManager {
   removeWorktree(repoCachePath: string, worktreePath: string): void {
     if (!existsSync(repoCachePath)) return;
     try {
-      execFileSync("git", ["worktree", "remove", "--force", worktreePath], {
+      execFileSync("git", [...SAFE_HOST_GIT_ARGS, "worktree", "remove", "--force", worktreePath], {
         cwd: repoCachePath,
         stdio: "pipe",
       });
-      execFileSync("git", ["worktree", "prune"], {
+      execFileSync("git", [...SAFE_HOST_GIT_ARGS, "worktree", "prune"], {
         cwd: repoCachePath,
         stdio: "pipe",
       });

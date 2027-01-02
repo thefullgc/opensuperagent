@@ -15,6 +15,10 @@ import { LlmClient } from "../llm/client.js";
 import { z, ZodError } from "zod";
 import { ConsoleView } from "./console-view.js";
 import { assignCapability, handleExtensionRoutes, withAgentIds } from "./routes-extensions.js";
+import {
+  handleRuntimeRoutes,
+  handleWorkerProtocolRoutes,
+} from "./routes-runtime.js";
 import { importDefinitionFile, importSkillDir } from "../catalog/index.js";
 
 type SseClient = { res: ServerResponse; id: string };
@@ -38,6 +42,10 @@ const AgentDefinitionInput = z.object({
     .optional(),
   mcpServers: z.array(z.string().trim().min(1).max(60)).max(20).optional(),
   canSpawnSubtasks: z.boolean().optional(),
+  environmentId: z.string().trim().min(1).max(60).nullable().optional(),
+  vaultIds: z.array(z.string().trim().min(1).max(60)).max(20).optional(),
+  env: z.record(z.string().regex(/^[A-Z_][A-Z0-9_]{0,127}$/), z.string().max(8000)).optional(),
+  memoryNamespaces: z.array(z.string().trim().regex(/^[a-zA-Z0-9:_-]{1,80}$/)).max(20).optional(),
 });
 
 /** Validated custom agent definition; the id comes from the URL. */
@@ -57,6 +65,10 @@ function parseAgentDefinition(id: string, input: unknown) {
     ...(parsed.modelSelection ? { modelSelection: parsed.modelSelection } : {}),
     ...(parsed.mcpServers?.length ? { mcpServers: [...new Set(parsed.mcpServers)] } : {}),
     ...(parsed.canSpawnSubtasks ? { canSpawnSubtasks: true } : {}),
+    ...(parsed.environmentId ? { environmentId: parsed.environmentId } : {}),
+    ...(parsed.vaultIds?.length ? { vaultIds: [...new Set(parsed.vaultIds)] } : {}),
+    ...(parsed.env && Object.keys(parsed.env).length ? { env: parsed.env } : {}),
+    ...(parsed.memoryNamespaces?.length ? { memoryNamespaces: [...new Set(parsed.memoryNamespaces)] } : {}),
   };
 }
 
@@ -268,6 +280,19 @@ export class ApiServer {
         this.loginFailures.delete(ip);
         const session = this.app.settings.createSession();
         return json(res, 200, session);
+      }
+
+      if (
+        await handleWorkerProtocolRoutes({
+          app: this.app,
+          req,
+          res,
+          path,
+          json,
+          readJson,
+        })
+      ) {
+        return;
       }
 
       if (!this.authorize(req, res)) return;
@@ -635,6 +660,19 @@ export class ApiServer {
       ) {
         return;
       }
+      if (
+        await handleRuntimeRoutes({
+          app: this.app,
+          req,
+          res,
+          path,
+          url,
+          json,
+          readJson,
+        })
+      ) {
+        return;
+      }
       if (req.method === "GET" && path === "/api/overview") {
         return json(res, 200, view.overview());
       }
@@ -747,7 +785,8 @@ export class ApiServer {
         const op = this.app.store.operations.findActiveForTask(id);
         const journal = this.app.events.list(id, 200);
         const origin = this.app.store.triggers.get(task.originTriggerId);
-        return json(res, 200, { task, inbox, operation: op, journal, origin });
+        const sandbox = this.app.store.sandboxes.findByTask(id);
+        return json(res, 200, { task, inbox, operation: op, journal, origin, sandbox });
       }
 
       if (req.method === "POST" && path === "/api/tasks") {
@@ -825,6 +864,12 @@ export class ApiServer {
         }
         for (const id of spec.mcpServers ?? []) {
           if (!this.app.settings.mcpServer(id)) throw new HttpError(400, "Unknown app service: " + id);
+        }
+        if (spec.environmentId && !this.app.store.environments.get(spec.environmentId)) {
+          throw new HttpError(400, "Unknown environment: " + spec.environmentId);
+        }
+        for (const vid of spec.vaultIds ?? []) {
+          if (!this.app.settings.vault(vid)) throw new HttpError(400, "Unknown vault: " + vid);
         }
         validateModelSelection(this.app, spec);
         this.app.store.catalog.upsertDefinition(spec);
@@ -928,6 +973,7 @@ export class ApiServer {
           skills: this.app.store.catalog.listSkills().length,
           agent: this.app.agentMode,
           engine: this.app.engineMode,
+          runtime: this.app.runtime.health(),
           health: this.health(),
         });
       }

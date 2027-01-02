@@ -70,6 +70,186 @@ export interface AgentDefinitionSpec {
   mcpServers?: string[];
   /** When true, Agent may spawn & manage child subtasks via `_subtask`. */
   canSpawnSubtasks?: boolean;
+  /** Isolated execution Environment profile ID. Omit to use instance default backend. */
+  environmentId?: string;
+  /** Vault IDs mounted to this Agent's runtime (credentials stay out of images/logs). */
+  vaultIds?: string[];
+  /** Non-secret Agent-level environment variable overrides merged on top of Environment env. */
+  env?: Record<string, string>;
+  /** Cross-session Memory Store namespaces accessible via `_memory`. */
+  memoryNamespaces?: string[];
+}
+
+// --- Runtime Environments, Sandboxes, Workers & Memory Store ---
+
+/** Built-in ("docker", "remote") and extensible ("k8s", "microvm", custom) runtime provider kinds. */
+export type EnvironmentKind = "docker" | "remote" | "k8s" | "microvm" | (string & {});
+export type ProviderConfigValue = string | number | boolean | string[];
+export type NetworkPolicy = "none" | "egress-allowlist" | "intranet" | "full";
+export type LifecycleMode = "ephemeral" | "warm-pool" | "persistent";
+export type EnvironmentBuildStatus = "idle" | "building" | "ready" | "failed";
+
+export interface CliProbeSpec {
+  name: string;
+  command: string;
+  description?: string;
+}
+
+export interface CliProbeResult {
+  name: string;
+  available: boolean;
+  output: string;
+  description?: string;
+  checkedAt: string;
+}
+
+export interface EnvironmentPackages {
+  apt?: string[];
+  pip?: string[];
+  npm?: string[];
+}
+
+export interface EnvironmentNetworkConfig {
+  policy: NetworkPolicy;
+  allowDomains?: string[];
+  allowCidrs?: string[];
+}
+
+export interface EnvironmentResourceLimits {
+  cpu?: number;
+  memoryMb?: number;
+  pidsMax?: number;
+  diskGb?: number;
+}
+
+export interface EnvironmentLifecycleConfig {
+  mode: LifecycleMode;
+  idlePauseSec?: number;
+  warmPoolSize?: number;
+}
+
+export interface EnvironmentSpec {
+  kind: EnvironmentKind;
+  baseImage: string;
+  packages?: EnvironmentPackages;
+  /** Runs once when building/caching the environment image. */
+  setupScript?: string;
+  /** Runs every time a sandbox boots or resumes from pause. */
+  startupScript?: string;
+  /** Non-secret environment variables injected into the runtime. */
+  env?: Record<string, string>;
+  /** Probes executed on sandbox boot to inject verified CLI availability into prompts. */
+  cliProbes?: CliProbeSpec[];
+  network: EnvironmentNetworkConfig;
+  resources: EnvironmentResourceLimits;
+  lifecycle: EnvironmentLifecycleConfig;
+  /** Labels required on remote osa-worker nodes (e.g. { zone: "prod-vpc", gpu: "true" }). */
+  workerSelector?: Record<string, string>;
+  /** Provider-specific knobs (e.g. Docker runtimeClass=kata/runsc, K8s namespace/serviceAccount, MicroVM kernel/virtiofs). */
+  providerConfig?: Record<string, ProviderConfigValue>;
+}
+
+export interface EnvironmentRecord {
+  id: string;
+  name: string;
+  description: string;
+  spec: EnvironmentSpec;
+  builtImage: string | null;
+  specHash: string | null;
+  buildStatus: EnvironmentBuildStatus;
+  buildLog: string | null;
+  lastBuiltAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type SandboxStatus =
+  | "provisioning"
+  | "running"
+  | "paused"
+  | "stopped"
+  | "failed"
+  | "destroyed";
+
+export interface SandboxRecord {
+  id: string;
+  taskId: string;
+  environmentId: string;
+  provider: EnvironmentKind | "inprocess";
+  workerId: string | null;
+  /** Opaque provider instance handle (Docker container ID, K8s `ns/pod`, MicroVM ID, etc.). */
+  instanceRef: string | null;
+  status: SandboxStatus;
+  image: string | null;
+  workspacePath: string;
+  vaultIds: string[];
+  capabilities: CliProbeResult[];
+  leaseExpiresAt: string | null;
+  lastActiveAt: string;
+  restartCount: number;
+  lastError: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type RuntimeWorkerStatus = "online" | "draining" | "offline";
+
+export interface RuntimeWorkerRecord {
+  id: string;
+  name: string;
+  mode: "local" | "remote";
+  status: RuntimeWorkerStatus;
+  labels: Record<string, string>;
+  capacity: number;
+  activeLeases: number;
+  lastHeartbeatAt: string;
+  metadata: Record<string, unknown>;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type WorkItemKind =
+  | "provision"
+  | "exec"
+  | "fs_read"
+  | "fs_write"
+  | "fs_edit"
+  | "probe"
+  | "pause"
+  | "resume"
+  | "destroy";
+
+export type WorkItemStatus =
+  | "queued"
+  | "leased"
+  | "completed"
+  | "failed"
+  | "cancelled";
+
+export interface WorkItemRecord {
+  id: string;
+  sandboxId: string;
+  taskId: string;
+  environmentId: string;
+  kind: WorkItemKind;
+  payload: Record<string, unknown>;
+  status: WorkItemStatus;
+  workerId: string | null;
+  leaseExpiresAt: string | null;
+  result: unknown;
+  error: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface MemoryEntry {
+  id: string;
+  namespace: string;
+  path: string;
+  version: number;
+  content: string;
+  updatedBy: string | null;
+  createdAt: string;
 }
 
 export interface Trigger {

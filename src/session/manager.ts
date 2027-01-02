@@ -194,13 +194,13 @@ function readPizzaReceipt(
       return null;
     const receipt = db
       .prepare(
-        "SELECT sequence FROM events WHERE type='USER_MESSAGE' AND thread_id=? AND idempotency_key=?",
+        "SELECT sequence FROM events WHERE type='USER_MESSAGE' AND session_id=? AND idempotency_key=?",
       )
       .get(session.id, `run:${runId}`);
     if (!receipt) return null;
     const completion = db
       .prepare(
-        "SELECT sequence,payload_json FROM events WHERE type='AGENT_TURN_COMPLETED' AND thread_id=? AND sequence>? ORDER BY sequence LIMIT 1",
+        "SELECT sequence,payload_json FROM events WHERE type='AGENT_TURN_COMPLETED' AND session_id=? AND sequence>? ORDER BY sequence LIMIT 1",
       )
       .get(session.id, receipt.sequence!);
     const reason = completion
@@ -209,7 +209,7 @@ function readPizzaReceipt(
     const lastMessage = completion
       ? db
           .prepare(
-            "SELECT payload_json FROM events WHERE type='AGENT_MESSAGE_END' AND thread_id=? AND sequence>? AND sequence<? ORDER BY sequence DESC LIMIT 1",
+            "SELECT payload_json FROM events WHERE type='AGENT_MESSAGE_END' AND session_id=? AND sequence>? AND sequence<? ORDER BY sequence DESC LIMIT 1",
           )
           .get(session.id, receipt.sequence!, completion.sequence!)
       : null;

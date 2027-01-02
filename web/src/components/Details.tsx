@@ -7,8 +7,11 @@ import {
   ArrowUpRightIcon,
   BooksIcon,
   CodeIcon,
+  CubeIcon,
   GitBranchIcon,
   GridFourIcon,
+  PauseIcon,
+  PlayIcon,
   RobotIcon,
   PaperPlaneTiltIcon,
   StopIcon,
@@ -270,6 +273,120 @@ export function DetailPanel({
                       </small>
                     </div>
                   </div>
+                  {(!!task.definition.environmentId || !!flow.sandbox) && (() => {
+                    const isReadOnly =
+                      !task.definition.tools.includes("_write") &&
+                      !task.definition.tools.includes("_edit");
+                    const egressAlerts = flow.journal.filter(
+                      (e) => e.kind === "egress_blocked",
+                    );
+                    return (
+                      <div className="trace-step">
+                        <div className="trace-icon teal">
+                          <CubeIcon />
+                        </div>
+                        <div>
+                          <h3>
+                            {tr("details.sandboxTitle")}{" "}
+                            <span>
+                              {flow.sandbox?.status ?? tr("runtime.pending")}
+                            </span>
+                          </h3>
+                          <p>
+                            <code>{task.definition.environmentId ?? flow.sandbox?.environmentId}</code>
+                            {flow.sandbox?.image && (
+                              <> · <code>{flow.sandbox.image}</code></>
+                            )}
+                            {flow.sandbox?.workerId && (
+                              <> · <small>{flow.sandbox.workerId}</small></>
+                            )}
+                            {isReadOnly && (
+                              <> · <span className="tag">{tr("details.readOnlyMount")}</span></>
+                            )}
+                            {flow.sandbox && flow.sandbox.restartCount > 0 && (
+                              <> · <span className="tag">healed ×{flow.sandbox.restartCount}</span></>
+                            )}
+                          </p>
+                          {!!task.definition.vaultIds?.length && (
+                            <div className="tag-list">
+                              {task.definition.vaultIds.map((vid) => (
+                                <span className="tag" key={vid}>vault:{vid}</span>
+                              ))}
+                            </div>
+                          )}
+                          {!!flow.sandbox?.capabilities?.length && (
+                            <div className="tag-list">
+                              {flow.sandbox.capabilities.map((c) => (
+                                <span className="tag" key={c.name}>
+                                  {c.name}: {c.available ? "ok" : "missing"}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                          {egressAlerts.length > 0 && (
+                            <div className="note-box" style={{ marginTop: 8 }}>
+                              <strong>
+                                {tr("details.egressBlocked")} ({egressAlerts.length})
+                              </strong>
+                              {egressAlerts.slice(0, 5).map((ev) => (
+                                <div key={ev.id}>
+                                  <small>{time(ev.createdAt)} · {ev.summary}</small>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                          {flow.sandbox?.lastError && (
+                            <p role="alert">{flow.sandbox.lastError}</p>
+                          )}
+                          {flow.sandbox && ["running", "paused"].includes(flow.sandbox.status) && (
+                            <div className="heading-actions" style={{ marginTop: 8 }}>
+                              {flow.sandbox.status === "running" ? (
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  disabled={busy}
+                                  onClick={async () => {
+                                    setBusy(true);
+                                    try {
+                                      await api.pauseSandbox(flow.sandbox!.id);
+                                      setFlow(await api.flow(selection.id));
+                                      notify(tr("runtime.sandboxUpdated"));
+                                    } catch (e) {
+                                      notify(String(e), true);
+                                    } finally {
+                                      setBusy(false);
+                                    }
+                                  }}
+                                >
+                                  <PauseIcon /> {tr("runtime.pause")}
+                                </Button>
+                              ) : (
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  disabled={busy}
+                                  onClick={async () => {
+                                    setBusy(true);
+                                    try {
+                                      await api.resumeSandbox(flow.sandbox!.id);
+                                      setFlow(await api.flow(selection.id));
+                                      notify(tr("runtime.sandboxUpdated"));
+                                    } catch (e) {
+                                      notify(String(e), true);
+                                    } finally {
+                                      setBusy(false);
+                                    }
+                                  }}
+                                >
+                                  <PlayIcon /> {tr("runtime.resume")}
+                                </Button>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })()}
                   {(!!task.definition.mcpServers?.length || !!appCalls?.length) && (
                     <div className="trace-step">
                       <div className="trace-icon teal"><GridFourIcon/></div>

@@ -157,7 +157,7 @@ async function runPrompt(
     await session.facade.prompt(text);
     const messages = session.events.query?.({
       types: ["USER_MESSAGE"],
-      thread_id: spec.sessionId,
+      session_id: spec.sessionId,
       after_sequence: startSequence,
     });
     if (
@@ -278,7 +278,7 @@ async function openFacade(spec: GuestSpec, model: PromptModel): Promise<GuestSes
     agentDir: spec.agentDir,
     storagePath: spec.eventsPath,
     workspaceId: "opensuperagent",
-    threadId: spec.sessionId,
+    sessionId: spec.sessionId,
     authStorage: auth,
     modelRegistry: registry,
     settingsManager: settings,
@@ -331,7 +331,9 @@ async function openFacade(spec: GuestSpec, model: PromptModel): Promise<GuestSes
     });
     return execution;
   };
-  const events = created.runtime.store as unknown as EventStoreLike;
+  const events = ((
+    created.runtime as unknown as { rawStore?: EventStoreLike }
+  ).rawStore ?? (created.runtime.store as unknown as EventStoreLike));
   const tagging = new TaggingStore({
     append: events.append.bind(events),
     appendBatch: events.appendBatch?.bind(events),
@@ -368,7 +370,7 @@ async function openFacade(spec: GuestSpec, model: PromptModel): Promise<GuestSes
     lastMessageEnd(afterSequence: number) {
       return events.query?.({
         after_sequence: afterSequence,
-        thread_id: spec.sessionId,
+        session_id: spec.sessionId,
         types: ["AGENT_MESSAGE_END"],
         reverse: true,
         limit: 1,

@@ -13,6 +13,7 @@ import {
 import {
   ArrowClockwiseIcon,
   CpuIcon,
+  CubeIcon,
   ShieldCheckIcon,
   ArrowUpRightIcon,
 } from "@phosphor-icons/react";
@@ -181,6 +182,56 @@ export function SystemPage({ data }: { data: Overview }) {
             </dd>
           </dl>
         </section>
+        {info?.runtime && (
+          <section className="panel settings-panel">
+            <h2>
+              <CubeIcon />
+              {tr("system.runtimeTitle")}
+            </h2>
+            <dl>
+              <dt>{tr("system.runtimeProviders")}</dt>
+              <dd>
+                {info.runtime.providers.length > 0 ? (
+                  info.runtime.providers
+                    .map(
+                      (p) =>
+                        `${p.displayName} [${p.capabilities.isolationLevel}]: ${
+                          p.health.available
+                            ? p.health.version || "ready"
+                            : p.health.reason || "unavailable"
+                        }`,
+                    )
+                    .join(" · ")
+                ) : (
+                  <span>{tr("runtime.providersUnavailable")}</span>
+                )}
+              </dd>
+              <dt>{tr("system.egressProxy")}</dt>
+              <dd>
+                {info.runtime.egressProxyPort > 0 ? (
+                  <code>:{info.runtime.egressProxyPort}</code>
+                ) : (
+                  <span>—</span>
+                )}
+                {info.runtime.egressCaReady ? " · HTTPS CA" : ""}
+              </dd>
+              <dt>{tr("runtime.tabEnvs")}</dt>
+              <dd>{info.runtime.environments}</dd>
+              <dt>{tr("runtime.tabSandboxes")}</dt>
+              <dd>
+                {info.runtime.activeSandboxes} {tr("runtime.running")} / {info.runtime.pausedSandboxes} {tr("runtime.paused")}
+                {typeof info.runtime.warmPoolReady === "number" && info.runtime.warmPoolReady > 0
+                  ? ` · ${info.runtime.warmPoolReady} warm`
+                  : ""}
+              </dd>
+              <dt>{tr("runtime.tabWorkers")}</dt>
+              <dd>
+                {info.runtime.onlineWorkers}
+                {info.runtime.queuedWorkItems > 0 ? ` · ${info.runtime.queuedWorkItems} queued` : ""}
+              </dd>
+            </dl>
+          </section>
+        )}
         <section className="panel settings-panel">
           <h2>
             <ShieldCheckIcon />

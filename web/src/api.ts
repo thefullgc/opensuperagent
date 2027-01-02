@@ -17,6 +17,241 @@ export interface AgentDefinition {
   modelSelection?: { providerId: string; model: string };
   mcpServers?: string[];
   canSpawnSubtasks?: boolean;
+  environmentId?: string;
+  vaultIds?: string[];
+  env?: Record<string, string>;
+  memoryNamespaces?: string[];
+}
+
+export interface CliProbeSpec {
+  name: string;
+  command: string;
+  description?: string;
+}
+
+export interface CliProbeResult {
+  name: string;
+  available: boolean;
+  output: string;
+  description?: string;
+  checkedAt: string;
+}
+
+export interface RuntimeProviderCapabilitiesInfo {
+  supportsImageBuild: boolean;
+  workspaceTransport: "host-shared" | "remote-rpc";
+  supportsReadOnlyMount: boolean;
+  supportsPauseResume: boolean;
+  supportsSnapshots: boolean;
+  supportsWarmPool: boolean;
+  supportsDeltaInspect: boolean;
+  supportsReconcile: boolean;
+  isolationLevel: "process" | "container" | "microvm" | "remote-cluster";
+}
+
+export interface RuntimeProviderDescriptorInfo {
+  kind: string;
+  displayName: string;
+  capabilities: RuntimeProviderCapabilitiesInfo;
+  health: {
+    available: boolean;
+    version?: string;
+    reason?: string;
+    metadata?: Record<string, string | number | boolean>;
+  };
+}
+
+export interface EnvironmentSpec {
+  kind: string;
+  baseImage: string;
+  packages?: { apt?: string[]; pip?: string[]; npm?: string[] };
+  setupScript?: string;
+  startupScript?: string;
+  env?: Record<string, string>;
+  cliProbes?: CliProbeSpec[];
+  network: {
+    policy: "none" | "egress-allowlist" | "intranet" | "full";
+    allowDomains?: string[];
+    allowCidrs?: string[];
+  };
+  resources: {
+    cpu?: number;
+    memoryMb?: number;
+    pidsMax?: number;
+    diskGb?: number;
+  };
+  lifecycle: {
+    mode: "ephemeral" | "warm-pool" | "persistent";
+    idlePauseSec?: number;
+    warmPoolSize?: number;
+  };
+  workerSelector?: Record<string, string>;
+  providerConfig?: Record<string, string | number | boolean | string[]>;
+}
+
+export interface EnvironmentInfo {
+  id: string;
+  name: string;
+  description: string;
+  spec: EnvironmentSpec;
+  builtImage: string | null;
+  specHash: string | null;
+  buildStatus: "idle" | "building" | "ready" | "failed";
+  buildLog: string | null;
+  lastBuiltAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface EnvironmentPreset {
+  id: string;
+  name: string;
+  description: string;
+  spec: EnvironmentSpec;
+}
+
+export interface VaultCredentialInfo {
+  id: string;
+  name: string;
+  kind: "env_proxy" | "env_direct" | "secret_file";
+  envVar?: string;
+  fileName?: string;
+  allowDomains: string[];
+  headerName?: string;
+  configured?: boolean;
+  value?: string;
+}
+
+export interface VaultInfo {
+  id: string;
+  name: string;
+  description: string;
+  scope: "global" | "project" | "agent" | "channel";
+  credentials: VaultCredentialInfo[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SandboxInfo {
+  id: string;
+  taskId: string;
+  environmentId: string;
+  provider: string;
+  workerId: string | null;
+  instanceRef: string | null;
+  status: "provisioning" | "running" | "paused" | "stopped" | "failed" | "destroyed";
+  image: string | null;
+  workspacePath: string;
+  vaultIds: string[];
+  capabilities: CliProbeResult[];
+  lastActiveAt: string;
+  restartCount: number;
+  lastError: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RuntimeWorkerInfo {
+  id: string;
+  name: string;
+  mode: "local" | "remote";
+  status: "online" | "draining" | "offline";
+  labels: Record<string, string>;
+  capacity: number;
+  activeLeases: number;
+  lastHeartbeatAt: string;
+  metadata: Record<string, unknown>;
+}
+
+export interface WorkerTokenInfo {
+  id: string;
+  name: string;
+  tokenPrefix: string;
+  labels: Record<string, string>;
+  createdAt: string;
+}
+
+export interface RuntimeHealthInfo {
+  providers: RuntimeProviderDescriptorInfo[];
+  egressProxyPort: number;
+  egressCaReady?: boolean;
+  environments: number;
+  activeSandboxes: number;
+  pausedSandboxes: number;
+  warmPoolReady?: number;
+  onlineWorkers: number;
+  queuedWorkItems: number;
+}
+
+export interface BlueprintCredentialSpec {
+  id: string;
+  name: string;
+  kind: "env_proxy" | "env_direct" | "secret_file";
+  envVar?: string;
+  fileName?: string;
+  allowDomains: string[];
+  requiredHint?: string;
+  value?: string;
+}
+
+export interface BlueprintVaultSpec {
+  mode: "create" | "reuse";
+  id: string;
+  name: string;
+  description: string;
+  scope: "global" | "project" | "agent" | "channel";
+  credentials: BlueprintCredentialSpec[];
+}
+
+export interface AgentBlueprintPlan {
+  rationale: string;
+  agent: {
+    id: string;
+    description: string;
+    systemPrompt: string;
+    model: string;
+    tools: ("_read" | "_write" | "_edit" | "_skill")[];
+    cli: { allowShell: boolean };
+    canSpawnSubtasks?: boolean;
+    env?: Record<string, string>;
+    memoryNamespaces: string[];
+  };
+  environment?: {
+    mode: "create" | "reuse";
+    id: string;
+    name: string;
+    description: string;
+    spec: EnvironmentSpec;
+  } | null;
+  vaults: BlueprintVaultSpec[];
+  skill?: {
+    name: string;
+    description: string;
+    body: string;
+  } | null;
+  recommendedTriggers: string[];
+}
+
+export interface ScenarioBlueprintInfo {
+  id: string;
+  title: string;
+  titleZh: string;
+  summary: string;
+  summaryZh: string;
+  prompt: string;
+  promptZh: string;
+  tags: string[];
+  plan: AgentBlueprintPlan;
+}
+
+export interface MemoryEntryInfo {
+  id: string;
+  namespace: string;
+  path: string;
+  version: number;
+  content: string;
+  updatedBy: string | null;
+  createdAt: string;
 }
 export interface Task {
   id: string;
@@ -325,6 +560,7 @@ export interface TaskFlow {
     createdAt: string;
   }[];
   subtasks?: Task[];
+  sandbox?: SandboxInfo | null;
 }
 export interface HealthQueue {
   pending: number;
@@ -356,6 +592,7 @@ export interface SystemInfo {
   definitions: number;
   skills: number;
   agent: string;
+  runtime?: RuntimeHealthInfo;
   health?: HealthInfo;
 }
 export class ApiError extends Error {
@@ -757,6 +994,164 @@ export const api = {
       `/api/mcp/servers/${encodeURIComponent(id)}/test`,
       { method: "POST", body: "{}" },
     ),
+  // --- Runtime Environments, Vaults, Sandboxes, HA Workers & Memory ---
+  environments: () =>
+    req<{
+      environments: EnvironmentInfo[];
+      presets: EnvironmentPreset[];
+      health: RuntimeHealthInfo;
+    }>("/api/environments"),
+  saveEnvironment: (
+    id: string,
+    input: {
+      name: string;
+      description: string;
+      spec: EnvironmentSpec;
+      agentIds?: string[];
+    },
+  ) =>
+    req<{ environment: EnvironmentInfo; environments: EnvironmentInfo[] }>(
+      `/api/environments/${encodeURIComponent(id)}`,
+      { method: "PUT", body: JSON.stringify(input) },
+    ),
+  deleteEnvironment: (id: string) =>
+    req<{ ok: boolean; environments: EnvironmentInfo[] }>(
+      `/api/environments/${encodeURIComponent(id)}`,
+      { method: "DELETE" },
+    ),
+  buildEnvironment: (id: string, force = false) =>
+    req<{ environment: EnvironmentInfo }>(
+      `/api/environments/${encodeURIComponent(id)}/build`,
+      { method: "POST", body: JSON.stringify({ force }) },
+    ),
+  environmentDockerfile: (id: string) =>
+    req<{ dockerfile: string }>(
+      `/api/environments/${encodeURIComponent(id)}/dockerfile`,
+    ),
+  vaults: () => req<{ vaults: VaultInfo[] }>("/api/vaults"),
+  saveVault: (
+    id: string,
+    input: Omit<VaultInfo, "id" | "createdAt" | "updatedAt"> & { agentIds?: string[] },
+  ) =>
+    req<{ vaults: VaultInfo[] }>(`/api/vaults/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      body: JSON.stringify(input),
+    }),
+  deleteVault: (id: string) =>
+    req<{ ok: boolean; vaults: VaultInfo[] }>(
+      `/api/vaults/${encodeURIComponent(id)}`,
+      { method: "DELETE" },
+    ),
+  sandboxes: () =>
+    req<{ sandboxes: SandboxInfo[]; health: RuntimeHealthInfo }>("/api/sandboxes"),
+  pauseSandbox: (id: string) =>
+    req<{ sandbox: SandboxInfo }>(
+      `/api/sandboxes/${encodeURIComponent(id)}/pause`,
+      { method: "POST", body: "{}" },
+    ),
+  resumeSandbox: (id: string) =>
+    req<{ sandbox: SandboxInfo }>(
+      `/api/sandboxes/${encodeURIComponent(id)}/resume`,
+      { method: "POST", body: "{}" },
+    ),
+  destroySandbox: (id: string) =>
+    req<{ ok: boolean }>(`/api/sandboxes/${encodeURIComponent(id)}/destroy`, {
+      method: "POST",
+      body: "{}",
+    }),
+  execSandbox: (id: string, command: string) =>
+    req<{ exitCode: number | null; timedOut: boolean; output: string }>(
+      `/api/sandboxes/${encodeURIComponent(id)}/exec`,
+      { method: "POST", body: JSON.stringify({ command }) },
+    ),
+  sandboxDelta: (id: string) =>
+    req<{ diffSummary: string[]; installedBins: string[] }>(
+      `/api/sandboxes/${encodeURIComponent(id)}/delta`,
+    ),
+  promoteSandboxDelta: (
+    id: string,
+    input: {
+      packages?: { apt?: string[]; pip?: string[]; npm?: string[] };
+      setupSnippet?: string;
+      rebuild?: boolean;
+    },
+  ) =>
+    req<{ environment: EnvironmentInfo; dockerfile: string; buildError?: string }>(
+      `/api/sandboxes/${encodeURIComponent(id)}/promote`,
+      { method: "POST", body: JSON.stringify(input) },
+    ),
+  agentBlueprints: () =>
+    req<{
+      blueprints: ScenarioBlueprintInfo[];
+      providers: RuntimeProviderDescriptorInfo[];
+    }>("/api/agents/blueprints"),
+  runtimeProviders: () =>
+    req<{ providers: RuntimeProviderDescriptorInfo[] }>("/api/runtime/providers"),
+  architectPlan: (input: {
+    prompt?: string;
+    blueprintId?: string;
+    locale?: "en" | "zh";
+    currentPlan?: AgentBlueprintPlan;
+  }) =>
+    req<{
+      plan: AgentBlueprintPlan;
+      source: "llm" | "heuristic" | "blueprint";
+      dockerfile: string | null;
+      warnings: string[];
+    }>("/api/agents/architect/plan", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  architectApply: (input: { plan: AgentBlueprintPlan; buildImage?: boolean }) =>
+    req<{
+      ok: boolean;
+      agentId: string;
+      environmentId: string | null;
+      skillName: string | null;
+      attachedVaultIds: string[];
+      skippedVaults: string[];
+      buildStatus: string | null;
+      buildError: string | null;
+    }>("/api/agents/architect/apply", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  runtimeWorkers: () =>
+    req<{
+      workers: RuntimeWorkerInfo[];
+      tokens: WorkerTokenInfo[];
+      health: RuntimeHealthInfo;
+    }>("/api/runtime/workers"),
+  createWorkerToken: (name: string, labels: Record<string, string>) =>
+    req<{ record: WorkerTokenInfo; token: string }>(
+      "/api/runtime/worker-tokens",
+      { method: "POST", body: JSON.stringify({ name, labels }) },
+    ),
+  deleteWorkerToken: (id: string) =>
+    req<{ ok: boolean; tokens: WorkerTokenInfo[] }>(
+      `/api/runtime/worker-tokens/${encodeURIComponent(id)}`,
+      { method: "DELETE" },
+    ),
+  deleteWorker: (id: string) =>
+    req<{ ok: boolean }>(`/api/runtime/workers/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+  memory: (namespace?: string) =>
+    req<{ entries: MemoryEntryInfo[] }>(
+      namespace
+        ? `/api/memory?namespace=${encodeURIComponent(namespace)}`
+        : "/api/memory",
+    ),
+  saveMemory: (input: { namespace: string; path: string; content: string }) =>
+    req<{ entry: MemoryEntryInfo }>("/api/memory", {
+      method: "PUT",
+      body: JSON.stringify(input),
+    }),
+  deleteMemory: (input: { namespace: string; path: string }) =>
+    req<{ ok: boolean }>("/api/memory", {
+      method: "DELETE",
+      body: JSON.stringify(input),
+    }),
 };
 // Polling also covers state changes without journal events and authenticated deployments.
 export function subscribeEvents(

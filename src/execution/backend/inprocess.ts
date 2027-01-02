@@ -16,7 +16,9 @@ import {
 export type InProcessFacadeDeps = Omit<
   Parameters<typeof createPizzaFacadeFactory>[0],
   "shell"
->;
+> & {
+  shellOverride?: ShellExecutor;
+};
 
 /**
  * Today's process: Pizza sessions stay in this Node process.
@@ -56,7 +58,7 @@ export class InProcessBackend implements ExecutionBackend {
     }
     return createPizzaFacadeFactory({
       ...this.facadeDeps,
-      shell: this.shell(),
+      shell: this.facadeDeps.shellOverride ?? this.shell(),
     });
   }
 

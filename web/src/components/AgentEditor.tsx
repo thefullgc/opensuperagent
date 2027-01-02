@@ -5,7 +5,13 @@ import { Select } from "@/components/ui/select";
 import { t as tr, useLocale } from "../i18n";
 import { useEffect, useState, type FormEvent } from "react";
 import { RobotIcon } from "@phosphor-icons/react";
-import { api, type RuntimeSettings, type AgentDefinition } from "../api";
+import {
+  api,
+  type RuntimeSettings,
+  type AgentDefinition,
+  type EnvironmentInfo,
+  type VaultInfo,
+} from "../api";
 import { profileLabel } from "../lib/modelref";
 import { Button } from "./ui/button";
 import { EditorDialog } from "@/components/ui/editor-dialog";
@@ -29,6 +35,10 @@ type Draft = {
   allowShell: boolean;
   mcpServers: string[];
   canSpawnSubtasks: boolean;
+  environmentId: string;
+  vaultIds: string[];
+  envText: string;
+  memoryNamespaces: string;
 };
 
 function choiceOf(definition: AgentDefinition | null): string {
@@ -48,7 +58,25 @@ function draftFrom(definition: AgentDefinition | null): Draft {
     allowShell: definition?.cli?.allowShell ?? false,
     mcpServers: [...(definition?.mcpServers ?? [])],
     canSpawnSubtasks: definition?.canSpawnSubtasks ?? false,
+    environmentId: definition?.environmentId ?? "",
+    vaultIds: [...(definition?.vaultIds ?? [])],
+    envText: Object.entries(definition?.env ?? {})
+      .map(([k, v]) => `${k}=${v}`)
+      .join("\n"),
+    memoryNamespaces: (definition?.memoryNamespaces ?? []).join(", "),
   };
+}
+
+function parseAgentEnv(text: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const raw of text.split("\n")) {
+    const line = raw.trim();
+    if (!line || line.startsWith("#")) continue;
+    const eq = line.indexOf("=");
+    if (eq <= 0) continue;
+    out[line.slice(0, eq).trim()] = line.slice(eq + 1).trim();
+  }
+  return out;
 }
 
 /** `provider/model` pins a concrete model; anything else is a routing profile. */
@@ -104,6 +132,8 @@ export function AgentEditor({
   const [appStatus, setAppStatus] = useState<
     Awaited<ReturnType<typeof api.mcpServers>>["status"]
   >([]);
+  const [environments, setEnvironments] = useState<EnvironmentInfo[]>([]);
+  const [vaults, setVaults] = useState<VaultInfo[]>([]);
   const [skillFilter, setSkillFilter] = useState("");
 
   useEffect(() => {
@@ -121,6 +151,14 @@ export function AgentEditor({
         .mcpServers()
         .then((r) => setAppStatus(r.status))
         .catch((e) => setError(String(e)));
+      void api
+        .environments()
+        .then((r) => setEnvironments(r.environments))
+        .catch(() => {});
+      void api
+        .vaults()
+        .then((r) => setVaults(r.vaults))
+        .catch(() => {});
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
@@ -194,6 +232,11 @@ export function AgentEditor({
         }))
       )
         return;
+      const parsedEnv = parseAgentEnv(draft.envText);
+      const memoryNamespaces = draft.memoryNamespaces
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
       await api.saveDefinition(draft.id.trim(), {
         description: draft.description.trim(),
         systemPrompt: draft.systemPrompt,
@@ -204,6 +247,10 @@ export function AgentEditor({
         modelSelection,
         mcpServers: draft.mcpServers,
         canSpawnSubtasks: draft.canSpawnSubtasks,
+        ...(draft.environmentId ? { environmentId: draft.environmentId } : {}),
+        ...(draft.vaultIds.length ? { vaultIds: draft.vaultIds } : {}),
+        ...(Object.keys(parsedEnv).length ? { env: parsedEnv } : {}),
+        ...(memoryNamespaces.length ? { memoryNamespaces } : {}),
       });
       onOpenChange(false);
       onSaved();
@@ -234,7 +281,7 @@ export function AgentEditor({
     >
       <Tabs.Root className="ui-editor-tabs" value={tab} onValueChange={setTab}>
         <Tabs.List aria-label={tr("nav.agents")}>
-          {["basic", "permissions", "capabilities"].map((key) => (
+          {["basic", "permissions", "runtime", "capabilities"].map((key) => (
             <Tabs.Trigger key={key} value={key}>
               {tr("ui." + key)}
             </Tabs.Trigger>
@@ -356,6 +403,106 @@ export function AgentEditor({
               }
             />
             <span>{tr("agents.field.canSpawnSubtasks")}</span>
+          </label>
+        </Tabs.Content>
+        <Tabs.Content value="runtime">
+          <label>
+            {tr("agents.field.environment")}
+            <small>{tr("agents.field.environmentHint")}</small>
+            <Select
+              value={draft.environmentId || "__default__"}
+              onValueChange={(next) =>
+                setDraft({
+                  ...draft,
+                  environmentId: next === "__default__" ? "" : next,
+                })
+              }
+              options={[
+                { value: "__default__", label: tr("agents.defaultRuntime") },
+                ...(draft.environmentId &&
+                !environments.some((e) => e.id === draft.environmentId)
+                  ? [
+                      {
+                        value: draft.environmentId,
+                        label: `${draft.environmentId} (${tr("agents.missing")})`,
+                      },
+                    ]
+                  : []),
+                ...environments.map((env) => ({
+                  value: env.id,
+                  label: `${env.name} (${env.id} · ${env.spec.network.policy})`,
+                })),
+              ]}
+            />
+          </label>
+          <fieldset className="agent-checks">
+            <legend>
+              {tr("agents.field.vaults")} · {draft.vaultIds.length}
+            </legend>
+            <small>{tr("agents.field.vaultsHint")}</small>
+            {vaults.length === 0 && draft.vaultIds.length === 0 ? (
+              <p className="muted">{tr("vaults.empty")}</p>
+            ) : (
+              <div className="check-list">
+                {vaults.map((v) => (
+                  <label key={v.id} className="check-row">
+                    <Checkbox
+                      checked={draft.vaultIds.includes(v.id)}
+                      onChange={(e) =>
+                        setDraft({
+                          ...draft,
+                          vaultIds: e.target.checked
+                            ? [...draft.vaultIds, v.id]
+                            : draft.vaultIds.filter((id) => id !== v.id),
+                        })
+                      }
+                    />
+                    <span className="check-name">{v.name}</span>
+                    <small>
+                      {v.scope} · {v.credentials.length} {tr("vaults.credCount")}
+                    </small>
+                  </label>
+                ))}
+                {draft.vaultIds
+                  .filter((id) => !vaults.some((v) => v.id === id))
+                  .map((missingId) => (
+                    <label key={missingId} className="check-row">
+                      <Checkbox
+                        checked
+                        onChange={() =>
+                          setDraft({
+                            ...draft,
+                            vaultIds: draft.vaultIds.filter((id) => id !== missingId),
+                          })
+                        }
+                      />
+                      <span className="check-name">{missingId}</span>
+                      <small>{tr("agents.missing")}</small>
+                    </label>
+                  ))}
+              </div>
+            )}
+          </fieldset>
+          <label>
+            {tr("agents.field.env")}
+            <small>{tr("runtime.envVarsHint")}</small>
+            <textarea
+              rows={3}
+              placeholder={"LOG_LEVEL=debug\nTARGET_ENV=staging"}
+              value={draft.envText}
+              onChange={(e) => setDraft({ ...draft, envText: e.target.value })}
+            />
+          </label>
+          <label>
+            {tr("agents.field.memoryNamespaces")}
+            <small>{tr("agents.field.memoryNamespacesHint")}</small>
+            <input
+              placeholder="global, agent:coding"
+              value={draft.memoryNamespaces}
+              onChange={(e) =>
+                setDraft({ ...draft, memoryNamespaces: e.target.value })
+              }
+            />
           </label>
         </Tabs.Content>
         <Tabs.Content value="capabilities">
