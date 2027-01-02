@@ -25,6 +25,8 @@ export function describeAgent(
     [];
   return [
     "- " + agent.id + ": " + agent.description,
+    agent.environmentId && "[env: " + agent.environmentId + "]",
+    agent.vaultIds?.length && "[vaults: " + agent.vaultIds.join(", ") + "]",
     agent.canSpawnSubtasks && "[can delegate]",
     agent.skills.length &&
       agent.tools.includes("_skill") &&

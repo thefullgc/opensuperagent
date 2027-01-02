@@ -471,4 +471,89 @@ Deliver: a short implementation-ready brief, acceptance criteria and explicit re
 ';
 `,
   },
+  {
+    version: 14,
+    name: "014_environments_runtime_memory",
+    sql: `
+CREATE TABLE IF NOT EXISTS environments (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  spec TEXT NOT NULL CHECK (json_valid(spec)),
+  built_image TEXT,
+  spec_hash TEXT,
+  build_status TEXT NOT NULL DEFAULT 'idle',
+  build_log TEXT,
+  last_built_at TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sandboxes (
+  id TEXT PRIMARY KEY,
+  task_id TEXT NOT NULL,
+  environment_id TEXT NOT NULL,
+  provider TEXT NOT NULL,
+  worker_id TEXT,
+  instance_ref TEXT,
+  status TEXT NOT NULL,
+  image TEXT,
+  workspace_path TEXT NOT NULL,
+  vault_ids TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(vault_ids)),
+  capabilities TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(capabilities)),
+  lease_expires_at TEXT,
+  last_active_at TEXT NOT NULL,
+  restart_count INTEGER NOT NULL DEFAULT 0,
+  last_error TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS sandboxes_by_task ON sandboxes(task_id, updated_at DESC);
+CREATE INDEX IF NOT EXISTS sandboxes_by_status ON sandboxes(status, last_active_at);
+
+CREATE TABLE IF NOT EXISTS runtime_workers (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  mode TEXT NOT NULL,
+  status TEXT NOT NULL,
+  labels TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(labels)),
+  capacity INTEGER NOT NULL DEFAULT 4,
+  active_leases INTEGER NOT NULL DEFAULT 0,
+  last_heartbeat_at TEXT NOT NULL,
+  metadata TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(metadata)),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS runtime_work_items (
+  id TEXT PRIMARY KEY,
+  sandbox_id TEXT NOT NULL,
+  task_id TEXT NOT NULL,
+  environment_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  payload TEXT NOT NULL CHECK (json_valid(payload)),
+  status TEXT NOT NULL,
+  worker_id TEXT,
+  lease_expires_at TEXT,
+  result TEXT,
+  error TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS work_items_queue ON runtime_work_items(status, created_at);
+CREATE INDEX IF NOT EXISTS work_items_sandbox ON runtime_work_items(sandbox_id, created_at);
+
+CREATE TABLE IF NOT EXISTS memory_entries (
+  id TEXT PRIMARY KEY,
+  namespace TEXT NOT NULL,
+  path TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  content TEXT NOT NULL,
+  updated_by TEXT,
+  created_at TEXT NOT NULL,
+  UNIQUE (namespace, path, version)
+);
+CREATE INDEX IF NOT EXISTS memory_ns_path ON memory_entries(namespace, path, version DESC);
+`,
+  },
 ];

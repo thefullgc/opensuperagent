@@ -127,10 +127,14 @@ export class BwrapBackend implements ExecutionBackend {
     }
     const hostFactory = createPizzaFacadeFactory({
       ...this.facadeDeps,
-      shell: this.shell(),
+      shell: this.facadeDeps.shellOverride ?? this.shell(),
     });
     return async (input) => {
-      if (sessionStaysInProcess(input.session.owner, this.options.runner)) {
+      const task = this.facadeDeps?.store.tasks.get(input.session.owner);
+      if (
+        task?.definition.environmentId ||
+        sessionStaysInProcess(input.session.owner, this.options.runner)
+      ) {
         return hostFactory(input);
       }
       return this.openAgent(input);

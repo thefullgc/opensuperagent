@@ -266,7 +266,7 @@ it("uses the command allowlist while CLI remains the only model tool", async () 
     const [tool] = h.requests[0].tools;
     assert.equal(h.requests[0].tools.length, 1);
     assert.equal(tool.function.name, "cli");
-    assert.match(tool.function.description, /_read, _submit_result/);
+    assert.match(tool.function.description, /_read, (?:_code, )?_submit_result/);
     assert.doesNotMatch(tool.function.description, /_write|_edit|_skill/);
     const toolResults = results(h, id).map((event) => event.payload as any);
     const output = toolResults.find((payload) => payload.details?.command?.name === "_read");

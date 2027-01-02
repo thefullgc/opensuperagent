@@ -12,6 +12,10 @@ import { ToolActionRepo } from "./repos/tool-actions.js";
 import { ThreadRepo } from "./repos/threads.js";
 import { RepositoryRepo } from "./repos/repositories.js";
 import { ScheduleRepo } from "./repos/schedules.js";
+import { EnvironmentRepo } from "./repos/environments.js";
+import { SandboxRepo } from "./repos/sandboxes.js";
+import { RuntimeWorkerRepo } from "./repos/runtime-workers.js";
+import { MemoryRepo } from "./repos/memory.js";
 
 export {
   openStateDb,
@@ -33,6 +37,10 @@ export class Store {
   readonly threads: ThreadRepo;
   readonly repositories: RepositoryRepo;
   readonly schedules: ScheduleRepo;
+  readonly environments: EnvironmentRepo;
+  readonly sandboxes: SandboxRepo;
+  readonly runtimeWorkers: RuntimeWorkerRepo;
+  readonly memory: MemoryRepo;
 
   constructor(readonly db: Db) {
     this.triggers = new TriggerRepo(db);
@@ -47,6 +55,10 @@ export class Store {
     this.toolActions = new ToolActionRepo(db);
     this.repositories = new RepositoryRepo(db);
     this.schedules = new ScheduleRepo(db);
+    this.environments = new EnvironmentRepo(db);
+    this.sandboxes = new SandboxRepo(db);
+    this.runtimeWorkers = new RuntimeWorkerRepo(db);
+    this.memory = new MemoryRepo(db);
   }
 
   static open(dbPath: string): Store {

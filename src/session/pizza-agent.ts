@@ -19,6 +19,9 @@ import {
 import { submitResultCommand } from "../agent/commands.js";
 import { mcpCommand } from "../agent/mcp-command.js";
 import { subtaskCommand } from "../agent/subtask-command.js";
+import { memoryCommand } from "../agent/memory-command.js";
+import { remoteFsCommands } from "../agent/remote-fs-commands.js";
+import type { RuntimeManager } from "../runtime/manager.js";
 import { validateAgentTools } from "../agent/definition.js";
 import { validateToolArguments } from "../llm/tool-validation.js";
 import { skillGuide, agentCliGuard } from "./native-agent-tools.js";
@@ -37,7 +40,7 @@ export async function ensurePizzaRuntime(): Promise<void> {
 
 type EventQuery = {
   after_sequence?: number;
-  thread_id?: string;
+  session_id?: string;
   types?: string[];
   reverse?: boolean;
   limit?: number;
@@ -168,6 +171,8 @@ export function createPizzaFacadeFactory(deps: {
   onWake?: () => void;
   /** Host spawn for allowShell. Omitted from the session when shell is disabled. */
   shell: ShellExecutor;
+  /** Optional decoupled RuntimeManager for remote worker FS proxying. */
+  runtime?: RuntimeManager;
 }): FacadeFactory {
   return async ({ session, cwd, systemPrompt, model: modelName }) => {
     const pizza = await loadPizza();
@@ -286,8 +291,25 @@ export function createPizzaFacadeFactory(deps: {
         };
       },
     }));
+    const isRemoteRuntime = Boolean(
+      deps.runtime &&
+        definition?.environmentId &&
+        deps.runtime.usesRemoteWorkspace(definition.environmentId),
+    );
+    const localBuiltinTools = (
+      isRemoteRuntime
+        ? (definition?.tools ?? []).filter((t) => !["_read", "_write", "_edit"].includes(t))
+        : (definition?.tools ?? [])
+    ) as ToolsOptionEntry[];
     const tools: ToolsOptionEntry[] = definition ? [
-      ...definition.tools,
+      ...localBuiltinTools,
+      ...(isRemoteRuntime && task && deps.runtime
+        ? remoteFsCommands({
+            runtime: deps.runtime,
+            task,
+            allowedTools: definition.tools,
+          }).map((cmd) => pizza.defineCliCommand(cmd))
+        : []),
       ...(allowShell ? ["shell" as const] : []),
       pizza.defineCliCommand(submitResultCommand({
         controls: deps.agentControls,
@@ -322,6 +344,19 @@ export function createPizzaFacadeFactory(deps: {
                 runId: () => activeRunId,
                 hooks: deps.hooks,
                 onWake: deps.onWake,
+              }),
+            ),
+          ]
+        : []),
+      ...(definition.memoryNamespaces?.length
+        ? [
+            pizza.defineCliCommand(
+              memoryCommand({
+                store: deps.store,
+                taskId: owner,
+                agentId: definition.id,
+                allowedNamespaces: definition.memoryNamespaces,
+                redact,
               }),
             ),
           ]
@@ -396,7 +431,7 @@ export function createPizzaFacadeFactory(deps: {
       agentDir,
       storagePath: session.eventsPath,
       workspaceId: "opensuperagent",
-      threadId: session.id,
+      sessionId: session.id,
       authStorage: auth,
       modelRegistry: registry,
       // 0.5.5 defaults gitCommitCoAuthor to true and appends a Co-Authored-By
@@ -448,7 +483,9 @@ export function createPizzaFacadeFactory(deps: {
         checkCli((input as CliToolInput).command, resolve(input, id)?.command);
       });
     }
-    const eventStore = created.runtime.store as unknown as EventStoreLike;
+    const eventStore = ((
+      created.runtime as unknown as { rawStore?: EventStoreLike }
+    ).rawStore ?? (created.runtime.store as unknown as EventStoreLike));
 
     // Route appends through TaggingStore so each run's first USER_MESSAGE
     // carries idempotency_key = run:<runId>. SqliteEventStore is not exported
@@ -508,7 +545,7 @@ export function createPizzaFacadeFactory(deps: {
             deps.events.emit({
               scope: owner,
               kind: "assistant",
-              summary: text.slice(0, 240),
+              summary: redact(text).slice(0, 240),
             });
           break;
         }
@@ -520,7 +557,7 @@ export function createPizzaFacadeFactory(deps: {
             payload: {
               runId: activeRunId,
               toolCallId: payload.tool_call_id,
-              args: payload.arguments,
+              args: redactDeep(payload.arguments, redact),
             },
           });
           break;
@@ -533,8 +570,8 @@ export function createPizzaFacadeFactory(deps: {
               runId: activeRunId,
               toolCallId: payload.tool_call_id,
               isError: !!payload.is_error,
-              details: payload.details,
-              result: toolResult(payload),
+              details: redactDeep(payload.details, redact),
+              result: redactDeep(toolResult(payload), redact),
             },
           });
           break;
@@ -551,7 +588,7 @@ export function createPizzaFacadeFactory(deps: {
     const lastMessageEnd = (afterSequence: number) =>
       eventStore.query?.({
         after_sequence: afterSequence,
-        thread_id: session.id,
+        session_id: session.id,
         types: ["AGENT_MESSAGE_END"],
         reverse: true,
         limit: 1,
@@ -589,7 +626,7 @@ export function createPizzaFacadeFactory(deps: {
           await facade.prompt(text);
           const messages = eventStore.query?.({
             types: ["USER_MESSAGE"],
-            thread_id: session.id,
+            session_id: session.id,
             after_sequence: startSequence,
           });
           // Exactly one USER_MESSAGE carries the run key. Steering interrupts
@@ -872,4 +909,18 @@ function toolResult(payload: Record<string, unknown>): unknown {
   }) | undefined;
   const commandDetails = details?.command?.details as { result?: unknown } | undefined;
   return details?.result ?? commandDetails?.result ?? payload.result;
+}
+
+function redactDeep(value: unknown, redact: (s: string) => string, depth = 0): unknown {
+  if (depth > 8 || value === null || value === undefined) return value;
+  if (typeof value === "string") return redact(value);
+  if (Array.isArray(value)) return value.map((v) => redactDeep(v, redact, depth + 1));
+  if (typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      out[k] = redactDeep(v, redact, depth + 1);
+    }
+    return out;
+  }
+  return value;
 }

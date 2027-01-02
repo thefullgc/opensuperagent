@@ -59,6 +59,18 @@ export class DataPaths {
   repoCache(repoId: string): string {
     return join(this.root, "repos", `${repoId}.git`);
   }
+
+  get sandboxes(): string {
+    return join(this.root, "run", "sandboxes");
+  }
+
+  sandboxDir(sandboxId: string): string {
+    return join(this.root, "run", "sandboxes", sandboxId);
+  }
+
+  get environmentBuilds(): string {
+    return join(this.root, "run", "env-builds");
+  }
 }
 
 export const DATA_SUBDIRS = [
@@ -68,4 +80,5 @@ export const DATA_SUBDIRS = [
   "tasks",
   "operations",
   "sessions",
+  "run",
 ] as const;

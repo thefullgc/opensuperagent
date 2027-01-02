@@ -308,6 +308,7 @@ export class ConsoleView {
         return delivery ? [delivery] : [];
       }),
       subtasks: store.tasks.listChildren(id),
+      sandbox: store.sandboxes.findLatestByTask(id),
     };
   }
 

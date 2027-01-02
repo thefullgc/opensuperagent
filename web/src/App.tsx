@@ -32,9 +32,11 @@ import {
   CircleNotchIcon,
   CommandIcon,
   ClockIcon,
+  CubeIcon,
   GridFourIcon,
   CpuIcon,
   GearSixIcon,
+  KeyIcon,
   ListIcon,
   MagnifyingGlassIcon,
   PaperPlaneTiltIcon,
@@ -43,6 +45,7 @@ import {
   PlugsConnectedIcon,
   RobotIcon,
   ShieldCheckIcon,
+  SparkleIcon,
   SquaresFourIcon,
   StackIcon,
   ArchiveIcon,
@@ -71,6 +74,7 @@ import {
 } from "./components/ui/dialog";
 import { DetailPanel, type Selection } from "./components/Details";
 import { AgentEditor } from "./components/AgentEditor";
+import { AgentArchitectDialog } from "./components/AgentArchitectDialog";
 import { modelRef, useSettings } from "./lib/modelref";
 import { SetupWizard } from "./components/SetupWizard";
 import { LoginScreen } from "./components/LoginScreen";
@@ -102,6 +106,16 @@ const AppsPage = lazy(() =>
     default: module.AppsPage,
   })),
 );
+const EnvironmentsPage = lazy(() =>
+  import("./pages/EnvironmentsPage").then((module) => ({
+    default: module.EnvironmentsPage,
+  })),
+);
+const VaultsPage = lazy(() =>
+  import("./pages/VaultsPage").then((module) => ({
+    default: module.VaultsPage,
+  })),
+);
 const FlowCanvas = lazy(() =>
   import("./components/FlowCanvas").then((module) => ({
     default: module.FlowCanvas,
@@ -122,6 +136,8 @@ type Page =
   | "tasks"
   | "router"
   | "agents"
+  | "environments"
+  | "vaults"
   | "skills"
   | "connections"
   | "apps"
@@ -168,6 +184,18 @@ const pages: {
     id: "router",
     label: "nav.router",
     icon: ArrowsSplitIcon,
+    group: "nav.groupCapabilities",
+  },
+  {
+    id: "environments",
+    label: "nav.environments",
+    icon: CubeIcon,
+    group: "nav.groupCapabilities",
+  },
+  {
+    id: "vaults",
+    label: "nav.vaults",
+    icon: KeyIcon,
     group: "nav.groupCapabilities",
   },
   {
@@ -294,6 +322,7 @@ function Shell({ onAuthLost }: { onAuthLost: () => void }) {
   const [editingAgent, setEditingAgent] = useState<
     { definition: AgentDefinition | null } | undefined
   >(undefined);
+  const [architectOpen, setArchitectOpen] = useState(false);
   const [agentQuery, setAgentQuery] = useState("");
   const [draft, setDraft] = useState("");
   const [filters, setFilters] = useState({
@@ -870,10 +899,15 @@ function Shell({ onAuthLost }: { onAuthLost: () => void }) {
                           refresh={refresh}
                         />
                         <Button
+                          variant="outline"
                           onClick={() => setEditingAgent({ definition: null })}
                         >
                           <PlusIcon />
-                          {tr("agents.add")}
+                          {tr("agents.manualAdd")}
+                        </Button>
+                        <Button onClick={() => setArchitectOpen(true)}>
+                          <SparkleIcon />
+                          {tr("architect.cta")}
                         </Button>
                       </span>
                     }
@@ -1003,6 +1037,18 @@ function Shell({ onAuthLost }: { onAuthLost: () => void }) {
                             </span>
                           </div>
                           <div className="agent-skills">
+                            {d.environmentId && (
+                              <span className="agent-app" key="env-badge">
+                                <CubeIcon size={12} />
+                                {d.environmentId}
+                              </span>
+                            )}
+                            {!!d.vaultIds?.length && (
+                              <span className="agent-app" key="vault-badge">
+                                <KeyIcon size={12} />
+                                {d.vaultIds.length} {tr("vaults.count")}
+                              </span>
+                            )}
                             {d.mcpServers?.map((id) => {
                               const app = settings?.mcpServers?.find(
                                 (s) => s.id === id,
@@ -1081,6 +1127,23 @@ function Shell({ onAuthLost }: { onAuthLost: () => void }) {
                       ))}
                     </details>
                   )}
+                  <AgentArchitectDialog
+                    open={architectOpen}
+                    onOpenChange={setArchitectOpen}
+                    onCreated={(res) => {
+                      notify(
+                        res.buildError
+                          ? `${tr("architect.doneTitle", { v0: res.agentId })} (${res.buildError})`
+                          : tr("architect.doneTitle", { v0: res.agentId }),
+                        Boolean(res.buildError),
+                      );
+                      void refresh();
+                    }}
+                    onTestAgent={(agentId) => {
+                      setConsoleAgent(agentId);
+                      navigate("console");
+                    }}
+                  />
                   {editingAgent && (
                     <AgentEditor
                       existingIds={[
@@ -1154,7 +1217,7 @@ function Shell({ onAuthLost }: { onAuthLost: () => void }) {
                   onChanged={() => void refresh()}
                 />
               )}
-              {(page === "apps" || page === "schedules") && (
+              {(page === "apps" || page === "schedules" || page === "environments" || page === "vaults") && (
                 <Suspense
                   fallback={
                     <div className="loading-state">{tr("shell.loading")}</div>
@@ -1162,6 +1225,21 @@ function Shell({ onAuthLost }: { onAuthLost: () => void }) {
                 >
                   {page === "apps" ? (
                     <AppsPage
+                      data={data}
+                      notify={notify}
+                      onAgent={openAgent}
+                      onChanged={() => void refresh()}
+                    />
+                  ) : page === "environments" ? (
+                    <EnvironmentsPage
+                      data={data}
+                      notify={notify}
+                      onAgent={openAgent}
+                      onTask={openTask}
+                      onChanged={() => void refresh()}
+                    />
+                  ) : page === "vaults" ? (
+                    <VaultsPage
                       data={data}
                       notify={notify}
                       onAgent={openAgent}
